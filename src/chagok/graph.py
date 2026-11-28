@@ -184,6 +184,7 @@ def build_graph(
             client,
             feedback=s.get("feedback", ""),
             page=s.get("page", ""),
+            avoid=related_questions(conn, s["chunks"]),
         )
         return {"question": q.model_dump()}
 
@@ -330,6 +331,25 @@ def generate_batch(count: int, graph, conn: sqlite3.Connection) -> list[dict]:
         results.append({"concept": concept, "result": result})
         made += result == "대기"
     return results
+
+
+def related_questions(conn: sqlite3.Connection, chunks: list[dict], limit: int = 10) -> list[str]:
+    """지금 조각 중 하나라도 같은 조각을 출처로 쓴 지난 질문 (승인·대기). 최근 것부터 limit개.
+
+    - 같은 내용을 보고 만들면 개념 이름이 달라도 같은 질문이 나온다
+      (예: 계단 함수와 시그모이드 함수가 둘 다 "5. 계단 함수와 시그모이드 함수 비교"를 봄)
+    - 반려한 질문은 메일로 안 나가서 뺀다. 같은 묶음의 앞 문제도 save에서 이미 "대기"로 들어가 있어 피해진다
+    """
+    ids = {ch["id"] for ch in chunks}  # 지금 만들 문제의 조각 id
+    rows = conn.execute(
+        "SELECT question, sources FROM questions WHERE status IN ('승인', '대기') ORDER BY id DESC"
+    ).fetchall()
+    found = []
+    for question, sources in rows:
+        past_ids = {s for s in (sources or "").split("\n") if s}  # 지난 질문의 출처 조각 id
+        if ids & past_ids:  # 같은 조각이 하나라도 있으면
+            found.append(question)
+    return found[:limit]
 
 
 def pending(conn: sqlite3.Connection) -> list[dict]:

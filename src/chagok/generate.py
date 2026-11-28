@@ -115,12 +115,15 @@ def generate(
     client: anthropic.Anthropic,
     feedback: str = "",
     page: str = "",
+    avoid: list[str] | tuple = (),
 ) -> Question:
     """개념 + 조각 → Claude → Question.
 
     - system=SYSTEM, user 메시지 = (개념 페이지) + format_examples + format_chunks
     - page: 위키 개념 페이지 글 (wiki.wiki_page). 비어 있으면 위키 없이 "검색만"
       전체 그림과 꼭 물어야 할 것(핵심 포인트)으로만 쓰고, 근거는 노트 조각에서만
+    - avoid: 같은 조각을 보고 만든 지난 질문 (graph.related_questions). 같은 내용을 다시 묻지 않게
+      (기본값을 []가 아니라 ()로: 리스트 기본값은 여러 호출이 같이 써서)
     - client.messages.parse(..., output_format=Question) → response.parsed_output
     - stop_reason이 "refusal"이나 "max_tokens"면 에러로 멈춘다
     """
@@ -139,6 +142,12 @@ def generate(
 
     if feedback:
         user += f"\n\n[이전 문제가 탈락한 이유]\n{feedback}\n위 이유를 고쳐서 다시 만들어라."
+
+    if avoid:
+        user += (
+            "\n\n[같은 노트 조각으로 이미 낸 질문]\n" + "\n".join(f"- {q}" for q in avoid)
+            + "\n위 질문들과 같은 내용을 묻지 말고, 이 개념만의 다른 점을 묻는 문제를 만들어라."
+        )
 
     response = client.messages.parse(
         model=MODEL,
