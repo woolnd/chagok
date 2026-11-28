@@ -54,7 +54,7 @@ from chagok.generate import Question, generate
 from chagok.retrieve import MAX_RETRIES as RETRIEVE_RETRIES
 from chagok.retrieve import judge
 from chagok.store import ROOT
-from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, wiki_page
+from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, note_of, wiki_page
 
 DATA = ROOT / "data"
 DB = DATA / "chagok.db"
@@ -184,6 +184,7 @@ def build_graph(
             client,
             feedback=s.get("feedback", ""),
             page=s.get("page", ""),
+            avoid=related_questions(conn, s["chunks"]),
         )
         return {"question": q.model_dump()}
 
@@ -287,6 +288,7 @@ def generate_batch(count: int, graph, conn: sqlite3.Connection) -> list[dict]:
     """목차에서 오래 안 나온 개념부터 그래프를 돌려 검토 대기 문제를 count개 채운다.
 
     - 개념 하나 = thread 하나 (thread_id = "개념#오늘 날짜"). 같은 개념이 다른 주에 다시 나와도 섞이지 않게
+    - 오래 안 나온 개념부터. 같은 날짜끼리는 출처 노트를 돌아가며 고른다 (한 묶음 안 질문이 겹치지 않게)
     - 노트 부족 / 개념 아님 / 버림으로 끝나면 다음 개념으로 넘어가 개수를 채운다
     - 이미 대기 중인 개념(지난번에 만들고 검토 안 한 것)은 다시 만들지 않는다
     출력: 개념마다 끝난 결과 [{"concept": ..., "result": ...}, ...] (터미널에 보여줄 용도)
@@ -299,6 +301,15 @@ def generate_batch(count: int, graph, conn: sqlite3.Connection) -> list[dict]:
             n
         ],  # "-"(한 번도 안 냄) → 오래된 날짜 순 (pick_concept와 같은 기준)
     )
+
+    # 같은 날짜끼리는 출처 노트를 돌아가며: 노트마다 첫 개념들 → 두 번째 개념들 → …
+    # (한 노트의 이웃 개념이 줄줄이 뽑혀 질문이 겹치지 않게)
+    per_note, order = {}, {}  # (날짜, 노트) → 지금까지 나온 개념 수 / 개념 → 그 노트에서 몇 번째
+    for n in names:  # (count는 만들 개수 인자라 다른 이름으로)
+        key = (index[n], note_of(n))
+        order[n] = per_note.get(key, 0)
+        per_note[key] = order[n] + 1
+    names = sorted(names, key=lambda n: (index[n], order[n]))
 
     results, made = [], 0
     for concept in names:
@@ -320,6 +331,25 @@ def generate_batch(count: int, graph, conn: sqlite3.Connection) -> list[dict]:
         results.append({"concept": concept, "result": result})
         made += result == "대기"
     return results
+
+
+def related_questions(conn: sqlite3.Connection, chunks: list[dict], limit: int = 10) -> list[str]:
+    """지금 조각 중 하나라도 같은 조각을 출처로 쓴 지난 질문 (승인·대기). 최근 것부터 limit개.
+
+    - 같은 내용을 보고 만들면 개념 이름이 달라도 같은 질문이 나온다
+      (예: 계단 함수와 시그모이드 함수가 둘 다 "5. 계단 함수와 시그모이드 함수 비교"를 봄)
+    - 반려한 질문은 메일로 안 나가서 뺀다. 같은 묶음의 앞 문제도 save에서 이미 "대기"로 들어가 있어 피해진다
+    """
+    ids = {ch["id"] for ch in chunks}  # 지금 만들 문제의 조각 id
+    rows = conn.execute(
+        "SELECT question, sources FROM questions WHERE status IN ('승인', '대기') ORDER BY id DESC"
+    ).fetchall()
+    found = []
+    for question, sources in rows:
+        past_ids = {s for s in (sources or "").split("\n") if s}  # 지난 질문의 출처 조각 id
+        if ids & past_ids:  # 같은 조각이 하나라도 있으면
+            found.append(question)
+    return found[:limit]
 
 
 def pending(conn: sqlite3.Connection) -> list[dict]:
@@ -371,6 +401,7 @@ if __name__ == "__main__":
         me.mark_asked,
         me.mark_skipped,
         me.load_index,
+        me.note_of,
     )
     from chagok.check import SentenceCheck, Verdict
     from chagok.retrieve import ChunkJudge, Judgment
@@ -395,15 +426,18 @@ if __name__ == "__main__":
     me.mark_asked = lambda n, d: (asked.append(n), fake_index.__setitem__(n, d))
     me.mark_skipped = lambda n: (skipped.append(n), fake_index.__setitem__(n, SKIP))
     me.load_index = lambda: dict(fake_index)  # 가짜 목차도 x·날짜가 실제처럼 바뀌게
+    # 출처 노트: 점수·XOR 게이트는 A 노트, GRU는 B 노트 → 목차 순서(점수, XOR, GRU)가 아니라 노트를 섞어 점수, GRU, XOR
+    fake_notes = {"점수": "a.md", "XOR 게이트": "a.md", "GRU": "b.md", "퍼셉트론": "a.md", "패딩": "b.md"}
+    me.note_of = fake_notes.get
 
     conn = me.open_db()
     app = me.build_graph(lambda q: [{"id": "a", "text": "t"}], [], None, conn)
     made = me.generate_batch(2, app, conn)
     assert [(r["concept"], r["result"]) for r in made] == [
         ("점수", "개념 아님"),
-        ("XOR 게이트", "대기"),
         ("GRU", "대기"),
-    ], made
+        ("XOR 게이트", "대기"),
+    ], made  # 같은 날짜("-")끼리 A 노트 첫 개념, B 노트 첫 개념, A 노트 두 번째 개념 순
     assert skipped == ["점수"]
     assert me.generate_batch(1, app, conn) == [
         {"concept": "퍼셉트론", "result": "대기"}
@@ -414,9 +448,8 @@ if __name__ == "__main__":
     first, second = [q["qid"] for q in me.pending(conn)][:2]
     me.review(first, True, "", app, conn)
     me.review(second, False, "너무 쉬움", app, conn)
-    assert [q["concept"] for q in me.pending(conn)] == ["퍼셉트론"] and asked == [
-        "XOR 게이트"
-    ]
+    # 먼저 만든 GRU를 승인, XOR 게이트를 반려 → 승인한 GRU만 목차 날짜가 바뀜
+    assert [q["concept"] for q in me.pending(conn)] == ["퍼셉트론"] and asked == ["GRU"]
     assert conn.execute(
         "SELECT status, reason FROM questions WHERE id = ?", (second,)
     ).fetchone() == ("반려", "너무 쉬움")
@@ -430,6 +463,7 @@ if __name__ == "__main__":
         me.mark_asked,
         me.mark_skipped,
         me.load_index,
+        me.note_of,
     ) = real
 
     # 2. 진짜: 이번 주 문제 만들기 → 터미널 검토

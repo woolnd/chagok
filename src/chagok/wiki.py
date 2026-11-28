@@ -153,7 +153,10 @@ def headings(concept: Concept, chunks: list[dict]) -> list[str]:
 
 
 def tidy_concepts(
-    merged: dict[str, Concept], existing: list[str], chunks: list[dict], client: anthropic.Anthropic
+    merged: dict[str, Concept],
+    existing: list[str],
+    chunks: list[dict],
+    client: anthropic.Anthropic,
 ) -> tuple[dict[str, Concept], list[str]]:
     """새 개념 목록 전체를 AI에 한 번 보여주고, 같은 개념을 하나로 합친다. 빼지는 않는다.
 
@@ -161,7 +164,10 @@ def tidy_concepts(
     - into가 목록에 없거나 자기 자신이면 그 판단은 버림. A → B → C 처럼 이어지면 C로, 돌고 돌면 그대로
     출력: (정리된 새 개념, 합친 내역을 사람이 읽을 글로)
     """
-    lines = [f"- {name} | 출처 소제목: {', '.join(headings(c, chunks))}" for name, c in merged.items()]
+    lines = [
+        f"- {name} | 출처 소제목: {', '.join(headings(c, chunks))}"
+        for name, c in merged.items()
+    ]
     user = (
         f"[이미 있는 개념]\n{', '.join(existing) or '없음'}\n\n"
         f"[새 개념]\n" + "\n".join(lines)
@@ -199,7 +205,9 @@ def tidy_concepts(
         if end == name:
             continue
         if end in tidied:
-            tidied[end].sources += [s for s in merged[name].sources if s not in tidied[end].sources]
+            tidied[end].sources += [
+                s for s in merged[name].sources if s not in tidied[end].sources
+            ]
             log.append(f"합침: {name} → {end}")
         else:  # 이미 있는 개념으로 합침. ponytail: 그 페이지 출처는 그대로 (주간 점검에서)
             log.append(f"합침: {name} → {end} (이미 있는 개념)")
@@ -290,6 +298,15 @@ def load_page(name: str) -> str:
     return page_path(name).read_text(encoding="utf-8")
 
 
+def note_of(name: str) -> str:
+    """개념 페이지 출처의 첫 노트 파일 이름. 문제 낼 개념을 고를 때 노트를 섞으려고 (graph.generate_batch)
+
+    예: "- 2026-10-15_neural_network.md#신경망 > 1. …" → "2026-10-15_neural_network.md"
+    """
+    first = load_page(name).split("## 출처\n")[1].split("\n")[0]
+    return first.removeprefix("- ").partition("#")[0]
+
+
 def load_index() -> dict[str, str]:
     """index.md → {개념 이름: 마지막 출제 날짜}. 한 번도 안 냈으면 "-".
 
@@ -335,11 +352,17 @@ def build(
         note_chunks = [c for c in chunks if c["file"] == note]
         assert note_chunks, f"{note}: 조각이 없음 (적재를 먼저 돌렸는지)"
         concepts = extract_concepts(note_chunks, list(index) + list(merged), client)
-        if not concepts:  # 출처가 전부 걸러진 경우. 조용히 넘어가면 노트 하나가 위키에서 빠짐
-            raise RuntimeError(f"{note}: 뽑힌 개념이 없음 (출처가 모두 틀렸을 수 있음, 다시 돌리기)")
+        if (
+            not concepts
+        ):  # 출처가 전부 걸러진 경우. 조용히 넘어가면 노트 하나가 위키에서 빠짐
+            raise RuntimeError(
+                f"{note}: 뽑힌 개념이 없음 (출처가 모두 틀렸을 수 있음, 다시 돌리기)"
+            )
         for c in concepts:
             if c.name in merged:
-                merged[c.name].sources += [s for s in c.sources if s not in merged[c.name].sources]
+                merged[c.name].sources += [
+                    s for s in c.sources if s not in merged[c.name].sources
+                ]
             else:
                 merged[c.name] = c
 
@@ -410,7 +433,9 @@ if __name__ == "__main__":
     WIKI = Path(tempfile.mkdtemp()) / "wiki"
     INDEX = WIKI / "index.md"
     assert load_index() == {}
-    save_index({"퍼셉트론": "2026-11-20", "XOR 게이트": "-", "패딩 (CNN)": "2026-11-15"})
+    save_index(
+        {"퍼셉트론": "2026-11-20", "XOR 게이트": "-", "패딩 (CNN)": "2026-11-15"}
+    )
     assert pick_concept(load_index()) == "XOR 게이트"  # 한 번도 안 낸 것부터
     mark_asked("XOR 게이트", "2026-11-21")
     assert pick_concept(load_index()) == "패딩 (CNN)"  # 그다음 가장 오래된 날짜
@@ -422,19 +447,45 @@ if __name__ == "__main__":
     # 정리 적용 (AI 응답을 가짜로): 합치기, 없는 대상이면 무시, 순환은 그대로
     from types import SimpleNamespace
 
-    src = {"스킵 연결": "n#t > 1. 스킵 연결", "skip 연결": "n#t > 2. skip 연결", "긍정적 예": "n#t > 4. 네거티브 샘플링",
-           "가중치": "n#t > 5. 가중치", "A": "n#t > 6. a", "B": "n#t > 7. b"}
-    fake = [Change(name="skip 연결", into="스킵 연결"), Change(name="가중치", into="없는 개념"),
-            Change(name="A", into="B"), Change(name="B", into="A")]
-    fake_client = SimpleNamespace(messages=SimpleNamespace(parse=lambda **_: SimpleNamespace(
-        stop_reason="end_turn", parsed_output=Tidy(changes=fake))))
-    tidied, _ = tidy_concepts({n: Concept(name=n, sources=[s]) for n, s in src.items()}, [],
-                              [{"id": s, "text": ""} for s in src.values()], fake_client)
-    assert sorted(tidied) == ["A", "B", "가중치", "긍정적 예", "스킵 연결"], sorted(tidied)
+    src = {
+        "스킵 연결": "n#t > 1. 스킵 연결",
+        "skip 연결": "n#t > 2. skip 연결",
+        "긍정적 예": "n#t > 4. 네거티브 샘플링",
+        "가중치": "n#t > 5. 가중치",
+        "A": "n#t > 6. a",
+        "B": "n#t > 7. b",
+    }
+    fake = [
+        Change(name="skip 연결", into="스킵 연결"),
+        Change(name="가중치", into="없는 개념"),
+        Change(name="A", into="B"),
+        Change(name="B", into="A"),
+    ]
+    fake_client = SimpleNamespace(
+        messages=SimpleNamespace(
+            parse=lambda **_: SimpleNamespace(
+                stop_reason="end_turn", parsed_output=Tidy(changes=fake)
+            )
+        )
+    )
+    tidied, _ = tidy_concepts(
+        {n: Concept(name=n, sources=[s]) for n, s in src.items()},
+        [],
+        [{"id": s, "text": ""} for s in src.values()],
+        fake_client,
+    )
+    assert sorted(tidied) == ["A", "B", "가중치", "긍정적 예", "스킵 연결"], sorted(
+        tidied
+    )
     assert len(tidied["스킵 연결"].sources) == 2
 
     chunks, _, _ = load_store()
-    done = {s.split("#")[0] for name in load_index() for s in load_page(name).split("## 출처\n")[1].split("- ") if s.strip()}
+    done = {
+        s.split("#")[0]
+        for name in load_index()
+        for s in load_page(name).split("## 출처\n")[1].split("- ")
+        if s.strip()
+    }
     notes = sys.argv[1:] or sorted({c["file"] for c in chunks} - done)
     added = build(notes, chunks, anthropic.Anthropic())
 
@@ -445,7 +496,9 @@ if __name__ == "__main__":
         assert text.startswith(f"# {name}\n"), name
         sources = text.split("## 출처\n")[1].split("\n")
         assert all(s[2:] in ids for s in sources if s), (name, sources)
-        related = text.split("## 관련 개념\n")[1].split("\n## 출처")[0].strip().split("\n")
+        related = (
+            text.split("## 관련 개념\n")[1].split("\n## 출처")[0].strip().split("\n")
+        )
         assert all(r[4:-2] in index for r in related if r), (name, related)
 
     print(f"노트 {len(notes)}개 → 새 개념 {len(added)}개, 목차 {len(index)}개")
