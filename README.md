@@ -227,3 +227,20 @@ generate_batch → 개념마다 runs 표에 한 줄 (실패한 실행도) → �
 지금 (Claude Haiku 5.5, 3개): 문제당 약 $0.0028, 17초. 입력 토큰이 출력의 7~8배 (승인 예시·노트 조각·위키 페이지)
 
 시험: `uv run python -m chagok.ops`
+
+## LangSmith (실행 기록)
+그래프 실행을 LangSmith에 남겨, 실패한 문제를 열어 보고 생성 AI가 무엇을 봤는지, 검사가 공정했는지 확인한다.
+
+설정 (`.env`): `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT=chagok`
+- `--env-file .env`로 실행할 때만 기록된다. 끄려면 `LANGSMITH_TRACING=false`
+- 기록을 켜면 노트 조각과 문제 내용이 LangSmith 서버로 보내진다
+
+기록되는 것
+- 개념 하나 = 트레이스 하나. 이름은 개념, metadata에 `thread`(검토 기록·runs 표와 같은 이름표)
+- 노드마다: search → judge → generate → check → save → review (+ 갈 곳을 정한 route_judge, route_check)
+- Claude 호출마다: 보낸 지시문·메시지, 받은 답, 토큰 (`Meter.parse`에 `@traceable`)
+  - LangSmith의 `wrap_anthropic`은 `messages.parse`를 기록하지 않아서, 모든 호출이 지나가는 `Meter`에 붙였다
+
+실패 사례 찾아보는 법 (https://smith.langchain.com → 프로젝트 chagok)
+- 반려한 문제: DB `questions`의 `thread`(예: `퍼셉트론#2026-11-30`)로 metadata 검색 → generate 노드에서 본 조각·예시·피할 질문, check 노드에서 문장별 판정 확인
+- 노트 부족·버림: `runs` 표의 `thread`로 찾아 judge의 부족 이유와 바뀐 검색어, check의 탈락 이유 확인

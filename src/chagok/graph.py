@@ -330,7 +330,12 @@ def generate_batch(count: int, graph, conn: sqlite3.Connection, meter: Meter) ->
                 "page": wiki_page(concept),
                 "thread": thread,
             },
-            {"configurable": {"thread_id": thread}},
+            {
+                "configurable": {"thread_id": thread},
+                # LangSmith 이름표: 화면에서 개념으로 찾고, thread로 검토 기록과 맞춰 보게
+                "run_name": concept,
+                "metadata": {"concept": concept, "thread": thread},
+            },
         )
         result = (
             "대기" if "__interrupt__" in out else out["result"]

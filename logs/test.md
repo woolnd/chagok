@@ -433,3 +433,22 @@ OK
 - 다시 만든 비율의 분모는 생성까지 간 실행(대기·버림)만
 - 입력 토큰이 출력의 7~8배: 생성에 승인 예시 12개·노트 조각 3개·위키 페이지가 들어감. 비용을 줄일 땐 여기부터 (지금 금액은 한 주 10개에 약 $0.03이라 신경 쓸 수준 아님)
 - 검토 이어가기(review)는 Claude를 안 불러서 기록 안 함
+
+## 2026-11-30 · LangSmith (`feat/#30-langsmith`)
+
+- LangSmith의 `wrap_anthropic`(0.14.17)은 `messages.create`, `messages.stream`, `beta.messages.parse`만 기록 → 우리 코드는 `messages.parse`를 써서 기록 안 됨
+- 대신 모든 Claude 호출이 지나가는 `Meter.parse`에 `@traceable(run_type="llm")` → 한 곳에서 전부 기록
+- `generate_batch`의 `graph.invoke` 설정에 `run_name`(개념), `metadata`(concept, thread)
+
+진짜 AI로 2개 (임시 DB, 목차는 안 건드림), LangSmith API로 확인
+
+```
+[('비선형 함수', '대기'), ('퍼셉트론', '대기')]
+트레이스: 퍼셉트론 · metadata thread=퍼셉트론#2026-11-30 · 하위 실행 12개 (노드 check, generate, judge, review, route_check, route_judge, save, search) · Claude 호출 3개
+트레이스: 비선형 함수 · metadata thread=비선형 함수#2026-11-30 · 하위 실행 12개 (같은 노드) · Claude 호출 3개
+```
+
+확인 항목
+- 개념 하나가 트레이스 하나로, 노드 8종과 Claude 호출 3개(judge, generate, check)가 그 아래에 기록됨
+- thread가 metadata에 있어 DB의 questions·runs와 맞춰 볼 수 있음
+- `.env` 없이 돌리는 시험(`python -m chagok.ops` 등)은 기록되지 않음
