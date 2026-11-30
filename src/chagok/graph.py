@@ -36,6 +36,7 @@
 """
 
 import sqlite3  # 문제 표 + 멈춘 흐름 저장
+import time  # 실행마다 걸린 시간 (운영 지표)
 from pathlib import Path  # 시험용 임시 DB 경로
 from collections.abc import Callable  # find 함수 타입
 from datetime import date  # 만든 날·검토한 날
@@ -51,6 +52,7 @@ from langgraph.types import Command, interrupt  # 멈추기 / 이어가기
 from chagok.check import MAX_RETRIES as CHECK_RETRIES
 from chagok.check import check, feedback
 from chagok.generate import Question, generate
+from chagok.ops import Meter, open_runs, record_run, summary
 from chagok.retrieve import MAX_RETRIES as RETRIEVE_RETRIES
 from chagok.retrieve import judge
 from chagok.store import ROOT
@@ -122,6 +124,7 @@ def open_db() -> sqlite3.Connection:
     # 예전에 만든 DB에는 sources 칸이 없어서 붙여 준다 (CREATE TABLE IF NOT EXISTS는 칸을 안 더함)
     if "sources" not in {row[1] for row in conn.execute("PRAGMA table_info(questions)")}:
         conn.execute("ALTER TABLE questions ADD COLUMN sources TEXT")
+    open_runs(conn)  # 운영 지표 표 (실행마다 토큰·비용·시간)
     return conn
 
 
@@ -284,14 +287,16 @@ def route_check(state: State) -> str:
     return "generate"
 
 
-def generate_batch(count: int, graph, conn: sqlite3.Connection) -> list[dict]:
+def generate_batch(count: int, graph, conn: sqlite3.Connection, meter: Meter) -> list[dict]:
     """목차에서 오래 안 나온 개념부터 그래프를 돌려 검토 대기 문제를 count개 채운다.
 
     - 개념 하나 = thread 하나 (thread_id = "개념#오늘 날짜"). 같은 개념이 다른 주에 다시 나와도 섞이지 않게
     - 오래 안 나온 개념부터. 같은 날짜끼리는 출처 노트를 돌아가며 고른다 (한 묶음 안 질문이 겹치지 않게)
     - 노트 부족 / 개념 아님 / 버림으로 끝나면 다음 개념으로 넘어가 개수를 채운다
     - 이미 대기 중인 개념(지난번에 만들고 검토 안 한 것)은 다시 만들지 않는다
-    출력: 개념마다 끝난 결과 [{"concept": ..., "result": ...}, ...] (터미널에 보여줄 용도)
+    - 개념마다 운영 지표를 runs에 기록 (meter: build_graph에 넘긴 것과 같은 Meter. 실패한 실행도)
+    출력: 개념마다 끝난 결과 [{"concept": ..., "result": ..., "thread": ...}, ...]
+          (터미널에 보여줄 용도, thread로 ops.summary)
     """
     index = load_index()
     waiting = {q["concept"] for q in pending(conn)}
@@ -316,6 +321,8 @@ def generate_batch(count: int, graph, conn: sqlite3.Connection) -> list[dict]:
         if made == count:
             break
         thread = f"{concept}#{date.today().isoformat()}"
+        meter.calls.clear()  # 이번 실행의 Claude 호출만 남게
+        start = time.time()
         out = graph.invoke(
             {
                 "concept": concept,
@@ -328,7 +335,8 @@ def generate_batch(count: int, graph, conn: sqlite3.Connection) -> list[dict]:
         result = (
             "대기" if "__interrupt__" in out else out["result"]
         )  # review에서 멈췄으면 검토 대기
-        results.append({"concept": concept, "result": result})
+        record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
+        results.append({"concept": concept, "result": result, "thread": thread})
         made += result == "대기"
     return results
 
@@ -431,17 +439,20 @@ if __name__ == "__main__":
     me.note_of = fake_notes.get
 
     conn = me.open_db()
-    app = me.build_graph(lambda q: [{"id": "a", "text": "t"}], [], None, conn)
-    made = me.generate_batch(2, app, conn)
+    fake_meter = Meter(None)  # 가짜 노드는 Claude를 안 불러서 호출 0개
+    app = me.build_graph(lambda q: [{"id": "a", "text": "t"}], [], fake_meter, conn)
+    made = me.generate_batch(2, app, conn, fake_meter)
     assert [(r["concept"], r["result"]) for r in made] == [
         ("점수", "개념 아님"),
         ("GRU", "대기"),
         ("XOR 게이트", "대기"),
     ], made  # 같은 날짜("-")끼리 A 노트 첫 개념, B 노트 첫 개념, A 노트 두 번째 개념 순
     assert skipped == ["점수"]
-    assert me.generate_batch(1, app, conn) == [
-        {"concept": "퍼셉트론", "result": "대기"}
-    ]  # 대기 중인 건 다시 안 만듦
+    again = me.generate_batch(1, app, conn, fake_meter)
+    assert [(r["concept"], r["result"]) for r in again] == [("퍼셉트론", "대기")]  # 대기 중인 건 다시 안 만듦
+    # 운영 지표: 실행 4번(개념 아님 1 + 대기 3) 모두 runs에 기록
+    ops = summary(conn, [r["thread"] for r in made + again])
+    assert (ops["runs"], ops["made"], ops["cost_per_question"]) == (4, 3, 0.0), ops
     conn.close()
     conn = me.open_db()  # 다른 날 다시 켰다고 치고
     app = me.build_graph(lambda q: [], [], None, conn)
@@ -476,7 +487,7 @@ if __name__ == "__main__":
 
     count = int(sys.argv[1]) if sys.argv[1:] else 5
     conn = me.open_db()
-    client = anthropic.Anthropic()
+    client = Meter(anthropic.Anthropic())  # Claude 호출마다 토큰을 적는 기록기로 감쌈
     graph = None
     if count:
         chunks, docs, index = load_store()
@@ -490,8 +501,16 @@ if __name__ == "__main__":
 
         graph = me.build_graph(find, load_examples(EXAMPLES), client, conn)
         print(f"문제 {count}개 만드는 중...")
-        for r in me.generate_batch(count, graph, conn):
+        made = me.generate_batch(count, graph, conn, client)
+        for r in made:
             print(f"  {r['concept']}: {r['result']}")
+        ops = summary(conn, [r["thread"] for r in made])
+        if ops["made"]:
+            print(
+                f"실행 {ops['runs']}번 · 문제 {ops['made']}개 · 문제당 ${ops['cost_per_question']:.4f}"
+                f" · 문제당 {ops['seconds_per_question']:.0f}초 · 다시 만든 비율 {ops['regenerate_rate']:.2f}"
+                f" · 다시 찾은 비율 {ops['research_rate']:.2f}"
+            )
     else:
         graph = me.build_graph(
             lambda q: [], [], client, conn
