@@ -18,6 +18,7 @@
 
 import sqlite3  # runs 표
 from datetime import date  # 실행한 날
+from langsmith import traceable
 
 # 모델별 100만 토큰당 가격 (입력, 출력) 달러. 모델을 바꾸면 여기만 더한다
 # ponytail: Haiku 5.5는 입력 10만 토큰 넘는 요청이 더 비싸지만, 우리 요청은 그보다 훨씬 작아서 한 가격으로
@@ -43,6 +44,7 @@ class Meter:
         self.messages = self
         self.calls = []
 
+    @traceable(run_type="llm", name="Claude")
     def parse(self, **kwargs):
         response = self.client.messages.parse(**kwargs)
         self.calls.append(
@@ -151,7 +153,9 @@ def summary(conn: sqlite3.Connection, threads: list[str]) -> dict:
         "made": made,
         "cost_per_question": sum(r[3] for r in rows) / made if made else None,
         "seconds_per_question": sum(r[4] for r in rows) / made if made else None,
-        "regenerate_rate": sum(r[2] > 0 for r in generated) / len(generated) if generated else None,
+        "regenerate_rate": (
+            sum(r[2] > 0 for r in generated) / len(generated) if generated else None
+        ),
         "research_rate": sum(r[1] > 0 for r in rows) / n if n else None,
     }
 
@@ -168,12 +172,19 @@ if __name__ == "__main__":
 
     def fake_parse(**kwargs):
         received.update(kwargs)
-        return SimpleNamespace(usage=SimpleNamespace(input_tokens=3000, output_tokens=400), parsed_output="결과")
+        return SimpleNamespace(
+            usage=SimpleNamespace(input_tokens=3000, output_tokens=400),
+            parsed_output="결과",
+        )
 
     meter = Meter(SimpleNamespace(messages=SimpleNamespace(parse=fake_parse)))
     response = meter.messages.parse(model=H, system="s", max_tokens=10)
     assert meter.messages is meter and response.parsed_output == "결과"
-    assert meter.calls == [(H, 3000, 400)] and set(received) == {"model", "system", "max_tokens"}
+    assert meter.calls == [(H, 3000, 400)] and set(received) == {
+        "model",
+        "system",
+        "max_tokens",
+    }
 
     # 2. cost: 100만 토큰당 가격
     assert cost([(H, 3000, 400)]) == 0.0005 and cost([]) == 0.0
@@ -182,14 +193,37 @@ if __name__ == "__main__":
     conn = sqlite3.connect(":memory:")
     open_runs(conn)
     open_runs(conn)  # 두 번 불러도 괜찮은지
-    record_run(conn, "퍼셉트론#", "퍼셉트론", "대기", {"generate_tries": 1}, [(H, 3000, 400), (H, 5000, 600)], 41.5)
-    record_run(conn, "GAN#", "GAN", "노트 부족", {"search_tries": 2}, [(H, 1200, 200)] * 3, 15.0)
+    record_run(
+        conn,
+        "퍼셉트론#",
+        "퍼셉트론",
+        "대기",
+        {"generate_tries": 1},
+        [(H, 3000, 400), (H, 5000, 600)],
+        41.5,
+    )
+    record_run(
+        conn,
+        "GAN#",
+        "GAN",
+        "노트 부족",
+        {"search_tries": 2},
+        [(H, 1200, 200)] * 3,
+        15.0,
+    )
     record_run(conn, "점수#", "점수", "개념 아님", {}, [(H, 1000, 200)], 6.0)
     record_run(conn, "ReLU#", "ReLU", "대기", {}, [(H, 4000, 400)], 28.0)
     r = summary(conn, ["퍼셉트론#", "GAN#", "점수#", "ReLU#"])
     assert (r["runs"], r["made"]) == (4, 2)
-    assert round(r["cost_per_question"], 5) == 0.00138 and r["seconds_per_question"] == 45.25
-    assert r["regenerate_rate"] == 0.5 and r["research_rate"] == 0.25  # 다시 만든 비율은 생성까지 간 2개 중
-    assert summary(conn, ["GAN#"])["cost_per_question"] is None  # 만든 문제가 없으면 None
+    assert (
+        round(r["cost_per_question"], 5) == 0.00138
+        and r["seconds_per_question"] == 45.25
+    )
+    assert (
+        r["regenerate_rate"] == 0.5 and r["research_rate"] == 0.25
+    )  # 다시 만든 비율은 생성까지 간 2개 중
+    assert (
+        summary(conn, ["GAN#"])["cost_per_question"] is None
+    )  # 만든 문제가 없으면 None
     print(r)
     print("OK")
