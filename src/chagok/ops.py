@@ -18,7 +18,8 @@
 
 import sqlite3  # runs 표
 from datetime import date  # 실행한 날
-from langsmith import traceable
+
+from langsmith import traceable  # Claude 호출을 LangSmith에 기록 (LANGSMITH_TRACING이 꺼져 있으면 아무 일 안 함)
 
 # 모델별 100만 토큰당 가격 (입력, 출력) 달러. 모델을 바꾸면 여기만 더한다
 # ponytail: Haiku 5.5는 입력 10만 토큰 넘는 요청이 더 비싸지만, 우리 요청은 그보다 훨씬 작아서 한 가격으로
