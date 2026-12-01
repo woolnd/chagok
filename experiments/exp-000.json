@@ -1,0 +1,12 @@
+{
+  "name": "exp-000",
+  "changed": "기준선 (처음 값으로 완성한 에이전트 첫 측정)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}
