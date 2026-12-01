@@ -216,13 +216,8 @@ def mark_sent(conn: psycopg.Connection, qid: int) -> None:
     conn.commit()
 
 
-if __name__ == "__main__":
-    # 평일 아침에 한 번 (cron)
-    # 실행: uv run --env-file .env python -m chagok.mail          다음 문제 하나 보내기
-    #       uv run --env-file .env python -m chagok.mail --test   예시 문제로 시험 발송 (DB는 건드리지 않음)
-    import sys
-
-    # 1. API 없이(DB는 시험용 브랜치): 순서·기록, format_mail 모양
+def self_test() -> None:
+    """시험용 브랜치로 next_question 순서·mark_sent·format_mail 모양 확인."""
     db.reset()
     conn = db.connect(test=True)
     db.setup(conn)
@@ -241,6 +236,17 @@ if __name__ == "__main__":
     assert next_question(conn)["concept"] == "A"  # 보낸 건 다시 안 나옴
     conn.close()
     db.reset()
+
+
+if __name__ == "__main__":
+    # 평일 아침에 한 번 (GitHub Actions 예약 실행)
+    # 실행: uv run --env-file .env python -m chagok.mail          다음 문제 하나 보내기
+    #       uv run --env-file .env python -m chagok.mail --test   예시 문제로 시험 발송 (DB는 건드리지 않음)
+    import sys
+
+    # 1. 시험용 브랜치 주소(TEST_DATABASE_URL)가 있을 때만 API 없는 확인 (GitHub Actions에서는 건너뜀)
+    if os.environ.get("TEST_DATABASE_URL"):
+        self_test()
 
     # 2. 진짜 보내기
     to = [a.strip() for a in os.environ["MAIL_TO"].split(",") if a.strip()]

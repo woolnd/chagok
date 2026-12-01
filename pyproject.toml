@@ -24,3 +24,11 @@ chagok = "chagok:main"
 [build-system]
 requires = ["uv_build>=0.11.29,<0.12.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+# 평일 아침 메일(GitHub Actions)에 필요한 것만. torch·모델 없이 빠르게 설치 (uv run --only-group mail)
+mail = [
+    "httpx",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "psycopg[binary]>=3.3.9",
+]
