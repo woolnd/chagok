@@ -12,8 +12,9 @@ dependencies = [
     "faiss-cpu==1.15.1",
     "kiwipiepy>=0.24.1",
     "langgraph>=1.2.20",
-    "langgraph-checkpoint-sqlite>=3.1.3",
+    "langgraph-checkpoint-postgres>=3.2.1",
     "langsmith>=0.14.17",
+    "psycopg[binary]>=3.3.9",
     "sentence-transformers>=6.3.0",
 ]
 
@@ -23,3 +24,11 @@ chagok = "chagok:main"
 [build-system]
 requires = ["uv_build>=0.11.29,<0.12.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+# 평일 아침 메일(GitHub Actions)에 필요한 것만. torch·모델 없이 빠르게 설치 (uv run --only-group mail)
+mail = [
+    "httpx",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "psycopg[binary]>=3.3.9",
+]

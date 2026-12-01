@@ -478,3 +478,32 @@ $ uv run --env-file .env python -m chagok.experiment experiments/exp-000.json --
 - 걸린 시간은 같은 설정에서 17초 vs 50초: 비용·다시 만들기 차이는 작아 Claude API 응답 속도 차이로 봄 → 2배 이상일 때만 의미 있게 봄
 - 추정 승인율 0.97은 채점 AI가 너그러워 높게 나옴 (예시 20개에서 내 0.60 vs AI 0.70). 실험끼리 비교하는 기준으로 씀
 - 목표 수치는 CLAUDE.md "정량 평가"에: 실제 승인율 0.85 이상, 다시 만든 비율 0.10 아래로 안정, 채점 AI 일치율 0.85 이상
+
+## 2026-12-01 · 운영 시작: Neon + GitHub Actions (`deploy/#34-neon-actions`)
+
+결정: 나 혼자 복습하려고 쓰는 도구라 항상 켜 둘 서버가 없음 → Railway(월 $5) 대신 Neon(무료) + GitHub Actions(무료). Docker + Railway는 구독형 웹서비스로 넓힐 때
+
+SQLite → Neon(Postgres)
+- `db.py`: 앱 연결 / LangGraph 연결(PostgresSaver) 따로, `setup`(표), `reset`(시험용 브랜치만)
+- SQL: `?` → `%s`, `lastrowid` → `RETURNING id`, `IN (?,?)` → `= ANY(%s)`, PRAGMA·칸 붙이기 제거
+- 시험·실험: 임시 SQLite → Neon test 브랜치 (시작할 때 reset)
+- 데이터: 문제 10개(승인 9, 반려 1)를 id 그대로 옮김, 내용 같음 확인. 대기는 옮기기 전에 검토해서 멈춘 흐름 없이 표만
+- `langgraph-checkpoint-sqlite` 패키지 뺌. `data/chagok.db`는 첫 메일 확인 뒤 지울 백업
+
+```
+$ uv run --env-file .env python -m chagok.db       → OK (앱 연결, RETURNING id, 멈춘 흐름 저장 → 새 연결로 이어가기)
+$ uv run --env-file .env python -m chagok.ops      → OK (요약 숫자 SQLite 때와 같음)
+$ uv run --env-file .env python -m chagok.graph 0  → 가짜 AI 시험 통과 (노트 섞기, 대기 중복 방지, 운영 기록, 껐다 켜고 승인·반려)
+$ uv run --env-file .env python -m chagok.mail     → 자체 확인 통과
+```
+
+메일 가볍게
+- `mail.py`가 graph.py 대신 db.py만 불러옴 → torch·sentence_transformers·faiss를 안 불러옴
+- `mail` 의존성 그룹: 따로 만든 환경에 패키지 39개, 44MB (torch 0개)
+
+GitHub Actions (`.github/workflows/mail.yml`)
+- 평일 한국 시간 7:30 (`30 22 * * 0-4` UTC), Run workflow 버튼은 "시험 발송"이 기본
+- 브랜치에서 버튼 실행 → `HTTP 404: workflow mail.yml not found on the default branch` → main에 머지한 뒤 시험
+
+실수 한 번
+- 자체 확인을 고친 뒤 `python -m chagok.mail`을 `--test` 없이 돌려 진짜 메일(신경망)이 한 통 나감 → 보낸 이력을 지워 다시 신경망부터 나가게 함. 앞으로 발송 경로 확인은 `--test`나 시험용 브랜치로만

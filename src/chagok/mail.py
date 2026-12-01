@@ -22,12 +22,12 @@
 
 import html  # AI가 만든 글을 HTML에 넣기 전에 escape (<eos>, x < y가 깨지지 않게)
 import os  # .env 값 읽기
-import sqlite3  # 승인된 문제 표
 from datetime import date  # 보낸 날
 
 import httpx  # Resend API 요청 (이미 설치돼 있음)
+import psycopg  # Neon(Postgres) 연결 타입
 
-from chagok.graph import open_db
+from chagok import db  # Neon 접속 (graph.py를 안 불러와서 torch·모델 없이 돎)
 
 RESEND_URL = "https://api.resend.com/emails"
 SENDER = "차곡 <onboarding@resend.dev>"  # 도메인 인증 전에는 이 주소만. 출시 때 내 도메인 주소로
@@ -126,7 +126,7 @@ TEMPLATE = """<!doctype html>
 """
 
 
-def next_question(conn: sqlite3.Connection) -> dict | None:
+def next_question(conn: psycopg.Connection) -> dict | None:
     """status "승인"이고 sent가 비어 있는 문제 중 가장 오래된 것(검토한 날 → id 순) 하나. 없으면 None.
 
     출력: {"qid", "concept", "question", "answer", "points"(리스트), "sources"(리스트)}
@@ -208,33 +208,23 @@ def send(to: list[str], subject: str, body: str) -> str:
     return response.json()["id"]
 
 
-def mark_sent(conn: sqlite3.Connection, qid: int) -> None:
+def mark_sent(conn: psycopg.Connection, qid: int) -> None:
     """보낸 문제의 sent를 오늘 날짜로."""
     conn.execute(
-        "UPDATE questions SET sent = ? WHERE id = ?", (date.today().isoformat(), qid)
+        "UPDATE questions SET sent = %s WHERE id = %s", (date.today().isoformat(), qid)
     )
     conn.commit()
 
 
-if __name__ == "__main__":
-    # 평일 아침에 한 번 (cron)
-    # 실행: uv run --env-file .env python -m chagok.mail          다음 문제 하나 보내기
-    #       uv run --env-file .env python -m chagok.mail --test   예시 문제로 시험 발송 (DB는 건드리지 않음)
-    import sys
-    import tempfile
-    from pathlib import Path
-
-    import chagok.graph as graph
-
-    # 1. API 없이: 임시 DB로 순서·기록, format_mail 모양
-    real_data, real_db = graph.DATA, graph.DB
-    graph.DATA = Path(tempfile.mkdtemp()) / "data"
-    graph.DB = graph.DATA / "chagok.db"
-    conn = open_db()
+def self_test() -> None:
+    """시험용 브랜치로 next_question 순서·mark_sent·format_mail 모양 확인."""
+    db.reset()
+    conn = db.connect(test=True)
+    db.setup(conn)
     assert next_question(conn) is None  # 보낼 게 없으면 None
     for concept, status, reviewed in [("A", "승인", "2026-11-23"), ("B", "대기", None), ("C", "승인", "2026-11-22")]:
         conn.execute(
-            "INSERT INTO questions (concept, question, answer, points, status, reviewed, sources) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO questions (concept, question, answer, points, status, reviewed, sources) VALUES (%s, %s, %s, %s, %s, %s, %s)",
             (concept, "x < y?", "첫 줄\n둘째 줄", "p1 / p2", status, reviewed, "n.md#노트 > 1. 소제목"),
         )
     q = next_question(conn)
@@ -245,7 +235,18 @@ if __name__ == "__main__":
     mark_sent(conn, q["qid"])
     assert next_question(conn)["concept"] == "A"  # 보낸 건 다시 안 나옴
     conn.close()
-    graph.DATA, graph.DB = real_data, real_db
+    db.reset()
+
+
+if __name__ == "__main__":
+    # 평일 아침에 한 번 (GitHub Actions 예약 실행)
+    # 실행: uv run --env-file .env python -m chagok.mail          다음 문제 하나 보내기
+    #       uv run --env-file .env python -m chagok.mail --test   예시 문제로 시험 발송 (DB는 건드리지 않음)
+    import sys
+
+    # 1. 시험용 브랜치 주소(TEST_DATABASE_URL)가 있을 때만 API 없는 확인 (GitHub Actions에서는 건너뜀)
+    if os.environ.get("TEST_DATABASE_URL"):
+        self_test()
 
     # 2. 진짜 보내기
     to = [a.strip() for a in os.environ["MAIL_TO"].split(",") if a.strip()]
@@ -263,7 +264,8 @@ if __name__ == "__main__":
         print(f"시험 발송: {send(to, '[시험] ' + subject, body)} → 받는 사람 {len(to)}명")
         sys.exit()
 
-    conn = open_db()
+    conn = db.connect()
+    db.setup(conn)
     q = next_question(conn)
     if q is None:
         print("보낼 승인 문제가 없음. 주말에 문제를 만들고 검토하세요 (python -m chagok.graph)")

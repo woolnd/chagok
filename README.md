@@ -11,11 +11,20 @@
 ## 🛠 사용 기술
 - LangGraph, Claude, LangSmith
 - BM25(kiwi) + 벡터 검색, LLM Wiki
-- Docker, Railway
+- Neon(Postgres), GitHub Actions
 
 ## 실행
 ```bash
 uv sync
+```
+
+`.env`
+```
+ANTHROPIC_API_KEY=…         # 생성·검사·채점
+DATABASE_URL=postgresql://… # Neon 진짜 DB (문제·검토·운영 기록·멈춘 흐름)
+TEST_DATABASE_URL=postgresql://…  # Neon 시험용 브랜치 (시험·실험)
+RESEND_API_KEY=… MAIL_TO=…  # 메일
+LANGSMITH_TRACING=true LANGSMITH_API_KEY=… LANGSMITH_PROJECT=chagok  # 실행 기록 (선택)
 ```
 
 ## 조각(청크) 모양
@@ -155,7 +164,7 @@ search → judge ─ 충분 ──────────▶ generate → check
 
 - 주말에 한 주 치 문제를 만들고 바로 검토한다. 평일에는 승인된 문제를 메일로 보낸다.
 - 개념 하나 = 흐름(thread) 하나. 이름표는 `개념#날짜`라 같은 개념이 다른 주에 다시 나와도 섞이지 않는다.
-- 멈춘 흐름과 문제 표는 `data/chagok.db` 하나에 (SQLite). 껐다 켜도 멈춘 곳에서 이어간다. git에는 올리지 않는다.
+- 멈춘 흐름과 문제 표는 Neon(Postgres) 하나에 (`db.py`). 껐다 켜도, 다른 컴퓨터에서도 멈춘 곳에서 이어간다.
 - 문제 표(`questions`): 개념, 질문, 모범 답안, 채점 포인트, 상태(대기/승인/반려), 반려 사유, 만든 날·검토한 날·보낸 날
 - 승인하면 위키 목차의 날짜를 오늘로. 반려면 그대로라 다음 주에 다시 골라질 수 있다.
 - 한 묶음 안 질문이 겹치지 않게:
@@ -171,7 +180,7 @@ search → judge ─ 충분 ──────────▶ generate → check
 평일 아침마다 승인된 문제 하나를 메일로 보낸다. State를 쓰지 않고 따로 돈다. `src/chagok/mail.py`
 
 ```
-data/chagok.db → 승인 + 아직 안 보낸 문제 중 가장 오래된 것 하나 → HTML 메일 → Resend로 보내기 → 보낸 날 기록
+Neon DB → 승인 + 아직 안 보낸 문제 중 가장 오래된 것 하나 → HTML 메일 → Resend로 보내기 → 보낸 날 기록
 ```
 
 - 내가 승인한 문제만 나간다. 보낼 문제가 없으면 보내지 않는다.
@@ -199,7 +208,7 @@ data/chagok.db → 승인 + 아직 안 보낸 문제 중 가장 오래된 것 �
 - 검사 AI(근거·명확함만)와 달리 난이도·중복까지 본다. 내가 실제로 반려하는 이유 전부.
 - 채점 AI가 내 판단과 다르면 추정 승인율도 의미가 없어서, 내가 판정한 문제와 일치율부터 잰다.
   - 승인/반려 일치(가장 중요), 반려라면 사유까지 일치
-  - 내가 판정한 문제: 승인·반려 예시 20개 + 주말 검토 기록(`data/chagok.db`). 기획서 기준은 50건
+  - 내가 판정한 문제: 승인·반려 예시 20개 + 주말 검토 기록(Neon DB). 기획서 기준은 50건
 - 확신도: 낮은 것만 나에게 보내는 데 쓸 예정 (기준값은 데이터가 쌓이면)
 - 평가하는 문제는 예시로 보여주지 않는다.
 - 후보는 Claude와 Jev. Claude Haiku 5.5로 시작하고, 출력 모양(선택지 + 확신도)을 Jev와 맞춰 두었다.
@@ -217,7 +226,7 @@ generate_batch → 개념마다 runs 표에 한 줄 (실패한 실행도) → �
 ```
 
 - `Meter`: Claude 클라이언트를 한 겹 감싼다. 생성·검사·검색 판단 코드는 그대로 두고 `messages.parse` 호출만 가로채 토큰을 적는다.
-- `runs` 표 (`data/chagok.db`): 개념, 결과, 다시 찾은·다시 만든 횟수, 호출 수, 토큰, 비용, 걸린 시간
+- `runs` 표 (Neon DB): 개념, 결과, 다시 찾은·다시 만든 횟수, 호출 수, 토큰, 비용, 걸린 시간
   - `questions` 표는 만들어진 문제만, `runs`는 실패한 시도(노트 부족·개념 아님·버림)까지. 실패에도 비용이 들어서
 - 요약
   - 문제당 비용·시간 = 전체 ÷ 만든 문제 수 (실패한 실행 몫까지 얹음)
@@ -252,7 +261,7 @@ generate_batch → 개념마다 runs 표에 한 줄 (실패한 실행도) → �
 experiments/exp-001.json (바꾼 값만)
   → 설정 적용 (생성·검사·검색 판단·채점 모델, top-k, 리랭크 수, ef_search, 위키 켜기/끄기)
   → 검색 점수 (평가셋 개념 30개, 전체 노트)
-  → 평가셋 개념 30개로 문제 만들기 (임시 DB: 진짜 검토 목록·위키 목차는 안 건드림)
+  → 평가셋 개념 30개로 문제 만들기 (Neon 시험용 브랜치: 진짜 검토 목록·위키 목차는 안 건드림)
   → 채점 AI로 추정 승인율
   → reports/experiments.md에 한 줄 (결론 칸은 직접)
 ```
@@ -267,3 +276,22 @@ experiments/exp-001.json (바꾼 값만)
 - `--limit 3`: 개념 3개만 빠르게 돌려 보기 (보고서에는 안 남김)
 
 기준선 (exp-000, exp-000b): 추정 승인율 0.97, 검색 R@1 0.97, 다시 만든 비율 0.10~0.20, 문제당 $0.0036~0.0041. 목표 수치는 `CLAUDE.md` "정량 평가"
+
+## 운영 (Neon + GitHub Actions)
+나 혼자 복습하려고 쓰는 도구라 항상 켜 둘 서버가 없다. DB는 Neon, 평일 메일은 GitHub Actions 예약 실행.
+
+```
+주말 (맥)            문제 만들기·검토 (python -m chagok.graph) ──┐
+                                                              ├──▶ Neon (진짜 DB, main 브랜치)
+평일 아침 (GitHub Actions) 메일 하나 (python -m chagok.mail) ──┘
+시험·실험                                         ─────────────▶ Neon (test 브랜치)
+```
+
+- DB (`db.py`): 앱 연결(`connect`)과 LangGraph 연결(`checkpointer`)을 따로 연다. 표는 `setup`이 만든다
+  - Neon 무료 요금제: 쓸 때만 켜지고 몇 분 뒤 잠듦. 우리 사용량은 한 달 compute 10~15시간 (한도 100시간)
+  - 시험·실험은 `test=True` → 시험용 브랜치. `reset`은 시험용 브랜치만 비울 수 있다
+- 메일 (`.github/workflows/mail.yml`): 평일 한국 시간 오전 7:30 (cron은 UTC라 `30 22 * * 0-4`)
+  - `mail` 의존성 그룹만 설치 (httpx, psycopg, langgraph-checkpoint-postgres): torch·모델 없이 44MB, 버전은 uv.lock
+  - 레포 Secrets: `RESEND_API_KEY`, `MAIL_TO`, `DATABASE_URL`
+  - Actions 탭 → 평일 아침 메일 → Run workflow: "시험 발송"이 기본으로 켜져 있어 예시 문제만 보냄
+- Docker + Railway는 구독형 웹서비스로 넓힐 때 쓴다 (항상 켜진 서버가 생길 때)
