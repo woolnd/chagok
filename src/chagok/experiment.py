@@ -1,0 +1,264 @@
+"""실험 스크립트: 설정 → 실행 → 점수 계산 → 보고서 한 줄을 명령 하나로.
+
+흐름
+    experiments/exp-000.json
+      │ load_config      설정 읽기 (빠진 값은 DEFAULTS = 지금 처음 값)
+      │ apply            모듈 상수 바꿔 끼우기 (생성·검사·검색 판단·채점 모델, 위키 켜기/끄기)
+      │ search_scores    평가셋 개념으로 검색 점수 (Recall@1·3, MRR, 설정의 top_k·rerank_keep·ef_search로)
+      │ run              평가셋 개념마다 그래프 실행 → 문제 (임시 DB: 진짜 검토 목록·위키 목차는 안 건드림)
+      │ grade_made       만든 문제를 채점 AI로 → 추정 승인율
+      │ scores           지표 모으기
+      ▼
+    reports/experiments.md   보고서 표에 한 줄 추가 (결론 칸은 직접)
+
+규칙 (기획서 "실험 방법")
+    - 한 번에 하나만 바꾸고, 바꿀 때마다 보고서 표에 한 줄
+    - 같은 조건: 평가셋(eval/concepts.csv 개념 30개)·설정 파일 고정
+    - 랜덤 시드는 고정할 수 없음 (Haiku 5.5는 temperature를 바꿀 수 없음) → 기준선은 두 번 돌려 흔들림 폭을 본다
+    - 보고서 양식: 실험 번호 | 바꾼 것 | 추정 승인율 | 달라진 다른 지표 | 문제당 비용 | 걸린 시간 | 결론
+"""
+
+import json  # 설정 파일
+import time  # 실행마다 걸린 시간
+from pathlib import Path  # 설정·보고서 경로
+
+import chagok.check
+import chagok.generate
+import chagok.grade
+import chagok.retrieve
+import chagok.wiki
+from chagok.generate import Question
+from chagok.grade import grade
+from chagok.ops import PRICES, record_run
+from chagok.search import first_hit_rank
+from chagok.store import ROOT
+from chagok.wiki import wiki_page
+
+REPORT = ROOT / "reports" / "experiments.md"
+
+# 지금 처음 값 (CLAUDE.md "단계별 값"). 설정 파일에 없는 값은 이걸 쓴다
+DEFAULTS = {
+    "name": "exp-000",
+    "changed": "기준선",
+    "gen_model": "claude-haiku-5-5",
+    "check_model": "claude-haiku-5-5",
+    "retrieve_model": "claude-haiku-5-5",
+    "grade_model": "claude-haiku-5-5",
+    "top_k": 10,
+    "rerank_keep": 3,
+    "ef_search": 64,
+    "wiki_on": True,
+}
+
+
+def load_config(path: Path) -> dict:
+    """설정 파일(JSON) → DEFAULTS에 덮어쓴 dict. DEFAULTS에 없는 키가 있으면 오타일 수 있으니 멈춘다."""
+    cfg = json.loads(path.read_text(encoding="utf-8"))
+    unknown = set(cfg) - set(DEFAULTS)
+    assert not unknown, f"모르는 설정: {unknown}"
+    return {**DEFAULTS, **cfg}
+
+
+def apply(cfg: dict) -> None:
+    """설정을 각 모듈 상수에 바꿔 끼운다. 함수 안에서 상수를 읽는 곳만 이렇게 바꿀 수 있다.
+
+    - generate.MODEL, check.CHECK_MODEL, retrieve.RETRIEVE_MODEL, grade.GRADE_MODEL, wiki.WIKI_ON
+    - top_k·rerank_keep은 상수가 아니라 find를 만들 때 직접 넘긴다 (search·rerank의 기본값은
+      함수를 정의할 때 정해져서, 상수를 나중에 바꿔도 안 바뀜)
+    - ef_search는 FAISS 인덱스를 불러온 뒤 index.hnsw.efSearch에 넣는다
+    - 가격표(ops.PRICES)에 없는 모델이면 비용 계산에서 멈추니 미리 확인
+    """
+    chagok.generate.MODEL = cfg["gen_model"]
+    chagok.check.CHECK_MODEL = cfg["check_model"]
+    chagok.retrieve.RETRIEVE_MODEL = cfg["retrieve_model"]
+    chagok.grade.GRADE_MODEL = cfg["grade_model"]
+    chagok.wiki.WIKI_ON = cfg["wiki_on"]
+    for key in ("gen_model", "check_model", "retrieve_model", "grade_model"):
+        assert cfg[key] in PRICES, f"가격표(ops.PRICES)에 없는 모델: {cfg[key]}"
+
+
+def search_scores(concepts: list[dict], find) -> dict:
+    """평가셋 개념마다 find(개념) → 조각 → 정답 조각이 몇 등인지 (search.first_hit_rank).
+
+    출력: {"recall@1": ..., "recall@3": ..., "mrr": ...}
+    - 전체 노트로 잰다 (실제로 문제를 만들 때와 같은 조건). search.py의 평가(노트 11개 고정)와는 다른 숫자
+    """
+    ranks = [first_hit_rank([ch["id"] for ch in find(c["concept"])], c["answers"].split(";")) for c in concepts]
+    n = len(ranks)
+    return {
+        "recall@1": sum(r == 1 for r in ranks) / n,
+        "recall@3": sum(r is not None and r <= 3 for r in ranks) / n,
+        "mrr": sum(1 / r for r in ranks if r) / n,
+    }
+
+
+def run(cfg: dict, concepts: list[dict], graph, conn, meter) -> list[dict]:
+    """평가셋 개념마다 그래프를 돌린다 (generate_batch와 같지만 개념을 목차가 아니라 평가셋에서).
+
+    - thread = f"{cfg['name']}#{개념}", 개념마다 meter.calls 비우고 시간 재고 ops.record_run
+    - 출력: [{"concept", "thread", "result", "question"(대기일 때 dict), "chunks", "precision", "verdict"}, ...]
+    """
+    results = []
+    for c in concepts:
+        concept, thread = c["concept"], f"{cfg['name']}#{c['concept']}"
+        meter.calls.clear()
+        start = time.time()
+        out = graph.invoke(
+            {"concept": concept, "query": concept, "page": wiki_page(concept), "thread": thread},
+            {"configurable": {"thread_id": thread}, "run_name": concept, "metadata": {"experiment": cfg["name"], "thread": thread}},
+        )
+        result = "대기" if "__interrupt__" in out else out["result"]
+        record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
+        results.append({
+            "concept": concept,
+            "thread": thread,
+            "result": result,
+            "question": out.get("question") if result == "대기" else None,
+            "chunks": out.get("chunks", []),
+            "precision": out.get("precision"),
+            "verdict": out.get("verdict"),
+        })
+        print(f"  {concept}: {result}", flush=True)
+    return results
+
+
+def grade_made(results: list[dict], client) -> list:
+    """대기로 끝난(=만든) 문제마다 grade.grade → Grade 목록. 출처 조각은 results의 chunks를 그대로."""
+    return [
+        grade({"concept": r["concept"], **r["question"]}, r["chunks"], [], client)
+        for r in results
+        if r["result"] == "대기"
+    ]
+
+
+def scores(results: list[dict], grades: list, ops_summary: dict, search: dict) -> dict:
+    """지표 모으기.
+
+    출력: {
+        "approval": 추정 승인율 (채점 AI가 승인한 비율, 만든 문제 중),
+        "approved": 채점 AI가 승인한 수, "made": 만든 문제 수, "concepts": 전체 개념 수,
+        "precision": 문맥 정밀도 평균 (검색 판단),
+        "grounded_rate": 근거 통과율, "clear_rate": 명확함 통과율 (마지막 검사 기준),
+        "regenerate_rate", "research_rate", "cost_per_question", "seconds_per_question" (ops.summary),
+        "recall@1", "recall@3", "mrr" (search_scores),
+    }
+    """
+    made = sum(r["result"] == "대기" for r in results)
+    approved = sum(g.decision == "승인" for g in grades)
+    precisions = [r["precision"] for r in results if r["precision"] is not None]
+    verdicts = [r["verdict"] for r in results if r["verdict"]]
+    return {
+        "approval": approved / made if made else 0.0,
+        "approved": approved,
+        "made": made,
+        "concepts": len(results),
+        "precision": sum(precisions) / len(precisions) if precisions else 0.0,
+        "grounded_rate": sum(all(x["grounded"] for x in v["sentences"]) for v in verdicts) / len(verdicts) if verdicts else 0.0,
+        "clear_rate": sum(v["clear"] for v in verdicts) / len(verdicts) if verdicts else 0.0,
+        "regenerate_rate": ops_summary["regenerate_rate"] or 0.0,
+        "research_rate": ops_summary["research_rate"] or 0.0,
+        "cost_per_question": ops_summary["cost_per_question"] or 0.0,
+        "seconds_per_question": ops_summary["seconds_per_question"] or 0.0,
+        **search,
+    }
+
+
+def report_line(cfg: dict, s: dict) -> str:
+    """보고서 한 줄. 결론 칸은 비워 두고 직접 쓴다.
+
+    | exp-000 | 기준선 | 0.75 (21/28) | R@1 0.97 · 정밀도 0.63 · 근거 1.00 · 다시 만듦 0.10 | $0.0028 | 17초 |  |
+    """
+    return (
+        f"| {cfg['name']} | {cfg['changed']} "
+        f"| {s['approval']:.2f} ({s['approved']}/{s['made']}) "
+        f"| R@1 {s['recall@1']:.2f} · 정밀도 {s['precision']:.2f} · 근거 {s['grounded_rate']:.2f}"
+        f" · 다시 만듦 {s['regenerate_rate']:.2f} "
+        f"| ${s['cost_per_question']:.4f} | {s['seconds_per_question']:.0f}초 |  |"
+    )
+
+
+def append_report(line: str) -> None:
+    """reports/experiments.md 표 끝에 한 줄. 파일이 없으면 머리줄부터 만든다."""
+    if not REPORT.exists():
+        REPORT.parent.mkdir(exist_ok=True)
+        REPORT.write_text(
+            "# 실험 보고서\n\n"
+            "| 실험 번호 | 바꾼 것 | 추정 승인율 | 달라진 다른 지표 | 문제당 비용 | 걸린 시간 | 결론 |\n"
+            "|---|---|---|---|---|---|---|\n",
+            encoding="utf-8",
+        )
+    with open(REPORT, "a", encoding="utf-8") as f:  # "a": 지난 실험 줄은 그대로 두고 끝에 이어 쓰기
+        f.write(line + "\n")
+
+
+if __name__ == "__main__":
+    # 실행: uv run --env-file .env python -m chagok.experiment experiments/exp-000.json [--limit N]
+    #       --limit N: 개념 N개만 빠르게 돌려 보기 (보고서에는 안 남김)
+    import csv
+    import sys
+    import tempfile
+
+    import anthropic
+    from kiwipiepy import Kiwi
+    from sentence_transformers import CrossEncoder, SentenceTransformer
+
+    import chagok.graph as graph_mod
+    from chagok.generate import EXAMPLES, load_examples
+    from chagok.ops import Meter, summary
+    from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, load_store, rerank, search
+    from chagok.store import EMBED_MODEL
+
+    # 1. API 없이: 설정 오타, 보고서 한 줄 모양
+    tmp = Path(tempfile.mkdtemp())
+    (tmp / "typo.json").write_text(json.dumps({"wiki_onn": False}), encoding="utf-8")
+    try:
+        load_config(tmp / "typo.json")
+        raise SystemExit("설정 오타를 못 잡음")
+    except AssertionError:
+        pass
+    line = report_line(DEFAULTS, {"approval": 0.75, "approved": 21, "made": 28, "recall@1": 0.97, "precision": 0.63,
+                                  "grounded_rate": 1.0, "regenerate_rate": 0.1, "cost_per_question": 0.0028,
+                                  "seconds_per_question": 17.2})
+    assert line.count("|") == 8, line  # 칸 7개
+
+    # 2. 설정
+    cfg = load_config(Path(sys.argv[1]))
+    limit = int(sys.argv[sys.argv.index("--limit") + 1]) if "--limit" in sys.argv else None
+    apply(cfg)
+    with open(ROOT / "eval" / "concepts.csv", encoding="utf-8") as f:
+        concepts = list(csv.DictReader(f))[:limit]
+    print(f"{cfg['name']} · {cfg['changed']} · 개념 {len(concepts)}개")
+
+    chunks, docs, index = load_store()
+    index.hnsw.efSearch = cfg["ef_search"]
+    kiwi, model = Kiwi(), SentenceTransformer(EMBED_MODEL)
+    reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
+
+    def find(query: str) -> list[dict]:
+        found = search(query, kiwi, model, chunks, docs, index, k=cfg["top_k"])
+        return rerank(query, found, reranker, keep=cfg["rerank_keep"])
+
+    # 3. 검색 점수
+    search_result = search_scores(concepts, find)
+
+    # 4. 실행: 임시 DB, 위키 목차는 건드리지 않음 (실험 문제가 진짜 검토 목록·메일에 섞이지 않게)
+    graph_mod.DATA = tmp / "data"
+    graph_mod.DB = graph_mod.DATA / "chagok.db"
+    graph_mod.mark_asked = lambda name, d: None
+    graph_mod.mark_skipped = lambda name: None
+    conn = graph_mod.open_db()
+    meter = Meter(anthropic.Anthropic())
+    graph = graph_mod.build_graph(find, load_examples(EXAMPLES), meter, conn)
+    results = run(cfg, concepts, graph, conn, meter)
+
+    # 5. 채점 (채점 비용은 문제 만드는 비용이 아니라서 따로 client)
+    grades = grade_made(results, anthropic.Anthropic())
+
+    # 6. 점수 → 보고서
+    s = scores(results, grades, summary(conn, [r["thread"] for r in results]), search_result)
+    line = report_line(cfg, s)
+    print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items()}, ensure_ascii=False))
+    print(line)
+    if limit is None:
+        append_report(line)
+        print(f"→ {REPORT.relative_to(ROOT)}에 추가")

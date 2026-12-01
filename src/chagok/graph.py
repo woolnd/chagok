@@ -89,6 +89,7 @@ class State(TypedDict, total=False):
     review: dict  # 내 검토 결과 {"ok": bool, "reason": str}
     enough: bool  # 검색 루프: 문제를 만들 만큼 충분한가 (judge_가 채움)
     passed: bool  # 근거 루프: 검사를 통과했나 (check_가 채움)
+    precision: float  # 문맥 정밀도: 첫 검색에서 관련 있는 조각 비율 (judge_가 처음 한 번만 채움, 실험 점수용)
 
 
 def open_db() -> sqlite3.Connection:
@@ -161,19 +162,21 @@ def build_graph(
     def judge_(s: State) -> dict:
         """검색 루프 판단. 끝낼 일이면 result를 채운다 (route_judge가 END로)."""
         j = judge(s["concept"], s["chunks"], client)
+        first = {} if "precision" in s else {"precision": j.precision}  # 다시 찾기 전 첫 검색의 정밀도만
         if not j.is_concept:
             mark_skipped(s["concept"])
-            return {"enough": False, "result": "개념 아님"}
+            return {**first, "enough": False, "result": "개념 아님"}
         if j.enough:
             # 출처: 검색 판단에서 관련 있다고 본 조각만 (없으면 찾은 조각 전부)
             relevant = {c.id for c in j.chunks if c.relevant}
             ids = [ch["id"] for ch in s["chunks"]]
-            return {"enough": True, "sources": [i for i in ids if i in relevant] or ids}
+            return {**first, "enough": True, "sources": [i for i in ids if i in relevant] or ids}
         tries = s.get("search_tries", 0)
         if tries >= RETRIEVE_RETRIES:
-            return {"enough": False, "result": "노트 부족"}
+            return {**first, "enough": False, "result": "노트 부족"}
         # 새 검색어를 비워 보내면 원래 개념으로 (retrieve와 같은 규칙)
         return {
+            **first,
             "enough": False,
             "search_tries": tries + 1,
             "query": j.new_query.strip() or s["concept"],
