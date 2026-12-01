@@ -5,7 +5,7 @@
       │ load_config      설정 읽기 (빠진 값은 DEFAULTS = 지금 처음 값)
       │ apply            모듈 상수 바꿔 끼우기 (생성·검사·검색 판단·채점 모델, 위키 켜기/끄기)
       │ search_scores    평가셋 개념으로 검색 점수 (Recall@1·3, MRR, 설정의 top_k·rerank_keep·ef_search로)
-      │ run              평가셋 개념마다 그래프 실행 → 문제 (임시 DB: 진짜 검토 목록·위키 목차는 안 건드림)
+      │ run              평가셋 개념마다 그래프 실행 → 문제 (Neon 시험용 브랜치: 진짜 검토 목록·위키 목차는 안 건드림)
       │ grade_made       만든 문제를 채점 AI로 → 추정 승인율
       │ scores           지표 모으기
       ▼
@@ -241,14 +241,16 @@ if __name__ == "__main__":
     # 3. 검색 점수
     search_result = search_scores(concepts, find)
 
-    # 4. 실행: 임시 DB, 위키 목차는 건드리지 않음 (실험 문제가 진짜 검토 목록·메일에 섞이지 않게)
-    graph_mod.DATA = tmp / "data"
-    graph_mod.DB = graph_mod.DATA / "chagok.db"
+    # 4. 실행: Neon 시험용 브랜치, 위키 목차는 건드리지 않음 (실험 문제가 진짜 검토 목록·메일에 섞이지 않게)
+    from chagok import db
+
     graph_mod.mark_asked = lambda name, d: None
     graph_mod.mark_skipped = lambda name: None
-    conn = graph_mod.open_db()
+    db.reset()
+    conn = db.connect(test=True)
+    db.setup(conn)
     meter = Meter(anthropic.Anthropic())
-    graph = graph_mod.build_graph(find, load_examples(EXAMPLES), meter, conn)
+    graph = graph_mod.build_graph(find, load_examples(EXAMPLES), meter, conn, test=True)
     results = run(cfg, concepts, graph, conn, meter)
 
     # 5. 채점 (채점 비용은 문제 만드는 비용이 아니라서 따로 client)

@@ -21,11 +21,11 @@
 """
 
 import re  # 예시 파일에서 칸 꺼내기
-import sqlite3  # 주말 검토 기록
 from pathlib import Path  # 예시 파일 경로
 from typing import Literal, get_args  # 판정 선택지
 
 import anthropic  # Claude API
+import psycopg  # Neon(Postgres) 연결 타입 (주말 검토 기록)
 from pydantic import BaseModel  # 출력 형식 (판정)
 
 from chagok.generate import MAX_TOKENS, format_chunks
@@ -63,7 +63,7 @@ class Grade(BaseModel):
     reason: str  # 판정 이유 (Jev는 주지 않는 칸. 내 판정과 다를 때 원인 찾기용)
 
 
-def load_labeled(examples: Path, conn: sqlite3.Connection) -> list[dict]:
+def load_labeled(examples: Path, conn: psycopg.Connection) -> list[dict]:
     """내가 판정한 문제를 모은다. 출력: [{"concept", "question", "answer", "points", "sources", "label"}, ...]
 
     1. eval/review_examples.md (20개): "## rNN · 개념" 블록마다
@@ -133,12 +133,12 @@ def label_of(verdict: str, reason: str, grounded: str = "", clear: str = "") -> 
 
 
 def previous_questions(
-    conn: sqlite3.Connection, concept: str, question: str
+    conn: psycopg.Connection, concept: str, question: str
 ) -> list[str]:
     """같은 개념으로 전에 만든 질문들 (승인·대기·보낸 것). 지금 문제는 뺀다. "중복" 판단용."""
     rows = conn.execute(
         "SELECT question FROM questions "
-        "WHERE concept = ? AND question != ? AND status IN ('승인', '대기')",
+        "WHERE concept = %s AND question != %s AND status IN ('승인', '대기')",
         (concept, question),
     ).fetchall()
     return [r[0] for r in rows]
@@ -216,7 +216,7 @@ def agreement(items: list[dict], grades: list[Grade]) -> dict:
 if __name__ == "__main__":
     # 내 판정과 일치율 (실행: uv run --env-file .env python -m chagok.grade)
     from chagok.generate import EXAMPLES
-    from chagok.graph import open_db
+    from chagok import db
     from chagok.search import is_hit, load_store
 
     # 1. API 없이: label_of 규칙, approval_rate, agreement 계산
@@ -234,7 +234,8 @@ if __name__ == "__main__":
 
     # 2. 내가 판정한 문제를 채점 AI에 돌린다
     chunks, _, _ = load_store()
-    conn = open_db()
+    conn = db.connect()
+    db.setup(conn)
     items = load_labeled(EXAMPLES, conn)
     client = anthropic.Anthropic()
     grades = []

@@ -32,34 +32,27 @@
     - 검색 루프·근거 루프 모두 다시 하기 최대 2번
     - 내 검토는 흐름이 멈추고 승인을 기다리는 곳 = 승인율이 측정되는 곳
     - 주말에 한 주 치를 만들고 바로 검토, 평일엔 승인된 문제를 메일로 (mail.py)
-    - 멈춘 흐름과 문제 표는 data/chagok.db 하나에 (SQLite)
+    - 멈춘 흐름과 문제 표는 Neon(Postgres) 하나에 (db.py). 주말 검토(맥)와 평일 메일(GitHub Actions)이 같은 DB를 봄
 """
 
-import sqlite3  # 문제 표 + 멈춘 흐름 저장
 import time  # 실행마다 걸린 시간 (운영 지표)
-from pathlib import Path  # 시험용 임시 DB 경로
 from collections.abc import Callable  # find 함수 타입
 from datetime import date  # 만든 날·검토한 날
 from typing import TypedDict  # State
 
 import anthropic  # Claude API
-from langgraph.checkpoint.sqlite import (
-    SqliteSaver,
-)  # 멈춘 흐름을 파일에 저장 (껐다 켜도 이어감)
+import psycopg  # Neon(Postgres) 연결 타입
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt  # 멈추기 / 이어가기
 
+from chagok import db  # Neon 접속·표·LangGraph 저장소
 from chagok.check import MAX_RETRIES as CHECK_RETRIES
 from chagok.check import check, feedback
 from chagok.generate import Question, generate
-from chagok.ops import Meter, open_runs, record_run, summary
+from chagok.ops import Meter, record_run, summary
 from chagok.retrieve import MAX_RETRIES as RETRIEVE_RETRIES
 from chagok.retrieve import judge
-from chagok.store import ROOT
 from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, note_of, wiki_page
-
-DATA = ROOT / "data"
-DB = DATA / "chagok.db"
 
 REJECT_REASONS = [
     "근거 없음",
@@ -92,52 +85,17 @@ class State(TypedDict, total=False):
     precision: float  # 문맥 정밀도: 첫 검색에서 관련 있는 조각 비율 (judge_가 처음 한 번만 채움, 실험 점수용)
 
 
-def open_db() -> sqlite3.Connection:
-    """data/chagok.db를 열고 문제 표가 없으면 만든다.
-
-    questions 표
-        id INTEGER PRIMARY KEY, thread TEXT (그래프 thread_id = 개념),
-        concept, question, answer, points (" / "로 이은 글),
-        status TEXT (대기 / 승인 / 반려), reason TEXT (반려 사유),
-        created TEXT, reviewed TEXT, sent TEXT (메일 보낸 날, mail.py가 채움),
-        sources TEXT (출처 조각 id, 줄바꿈으로 이음. 메일에 "어느 노트 어느 소제목"으로)
-    - check_same_thread=False: 그래프 노드(save·review)가 다른 스레드에서 이 연결을 쓰기 때문
-    - 멈춘 흐름 저장소(SqliteSaver)는 같은 파일을 연결을 따로 열어 쓴다 (build_graph)
-    """
-    DATA.mkdir(exist_ok=True)
-    conn = sqlite3.connect(DB, check_same_thread=False)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS questions (
-            id INTEGER PRIMARY KEY,
-            thread TEXT,
-            concept TEXT,
-            question TEXT,
-            answer TEXT,
-            points TEXT,
-            status TEXT,
-            reason TEXT,
-            created TEXT,
-            reviewed TEXT,
-            sent TEXT,
-            sources TEXT
-            )
-        """)
-    # 예전에 만든 DB에는 sources 칸이 없어서 붙여 준다 (CREATE TABLE IF NOT EXISTS는 칸을 안 더함)
-    if "sources" not in {row[1] for row in conn.execute("PRAGMA table_info(questions)")}:
-        conn.execute("ALTER TABLE questions ADD COLUMN sources TEXT")
-    open_runs(conn)  # 운영 지표 표 (실행마다 토큰·비용·시간)
-    return conn
-
-
 def build_graph(
     find: Callable[[str], list[dict]],
     examples: list[dict],
     client: anthropic.Anthropic,
-    conn: sqlite3.Connection,
+    conn: psycopg.Connection,
+    test: bool = False,
 ):
     """노드를 만들고 이어서 compile한다. 노드는 이 함수 안에서 정의해 find·client·conn을 쓴다.
 
-    - checkpointer=SqliteSaver(같은 파일, 다른 연결): 멈춘 흐름이 DB에 남아 다음 실행에서 이어감
+    - checkpointer=db.checkpointer(test): 멈춘 흐름이 Neon에 남아 다음 실행(다른 날, 다른 컴퓨터)에서 이어감
+    - conn: 앱 연결 (db.connect). test=True면 LangGraph 저장소도 시험용 브랜치
     - 노드 함수는 State를 받아 바꿀 칸만 dict로 돌려준다
 
     노드 (각각 짧게)
@@ -214,7 +172,7 @@ def build_graph(
         q = s["question"]
         cur = conn.execute(
             "INSERT INTO questions (thread, concept, question, answer, points, status, created, sources) "
-            "VALUES (?, ?, ?, ?, ?, '대기', ?, ?)",
+            "VALUES (%s, %s, %s, %s, %s, '대기', %s, %s) RETURNING id",
             (
                 s["thread"],
                 s["concept"],
@@ -225,8 +183,7 @@ def build_graph(
                 "\n".join(s.get("sources", [])),
             ),
         )
-        conn.commit()
-        return {"qid": cur.lastrowid, "result": "대기"}
+        return {"qid": cur.fetchone()[0], "result": "대기"}
 
     def review_(s: State) -> dict:
         """여기서 멈춘다. review()가 {"ok", "reason"}으로 이어가면 그 아래가 돈다 (이 함수는 처음부터 다시 실행됨)."""
@@ -239,10 +196,9 @@ def build_graph(
             date.today().isoformat(),
         )
         conn.execute(
-            "UPDATE questions SET status = ?, reason = ?, reviewed = ? WHERE id = ?",
+            "UPDATE questions SET status = %s, reason = %s, reviewed = %s WHERE id = %s",
             ("승인" if ok else "반려", reason, today, s["qid"]),
         )
-        conn.commit()
         if (
             ok
         ):  # 승인했을 때만 "마지막으로 문제를 낸 날짜". 반려면 다음 주에 다시 골라질 수 있음
@@ -265,11 +221,8 @@ def build_graph(
     graph.add_edge("save", "review")
     graph.add_edge("review", END)
 
-    # 멈춘 흐름 저장소는 연결을 따로 연다 (같은 파일). 문제 표 연결(conn)과 같이 쓰면
-    # 저장소가 쓰는 도중에 save·review의 commit이 끼어들어 "cannot commit" 에러가 난다
-    return graph.compile(
-        checkpointer=SqliteSaver(sqlite3.connect(DB, check_same_thread=False))
-    )
+    # 멈춘 흐름 저장소는 앱 연결(conn)과 따로 연다 (같이 쓰면 저장이 섞임)
+    return graph.compile(checkpointer=db.checkpointer(test))
 
 
 def route_judge(state: State) -> str:
@@ -290,7 +243,7 @@ def route_check(state: State) -> str:
     return "generate"
 
 
-def generate_batch(count: int, graph, conn: sqlite3.Connection, meter: Meter) -> list[dict]:
+def generate_batch(count: int, graph, conn: psycopg.Connection, meter: Meter) -> list[dict]:
     """목차에서 오래 안 나온 개념부터 그래프를 돌려 검토 대기 문제를 count개 채운다.
 
     - 개념 하나 = thread 하나 (thread_id = "개념#오늘 날짜"). 같은 개념이 다른 주에 다시 나와도 섞이지 않게
@@ -349,7 +302,7 @@ def generate_batch(count: int, graph, conn: sqlite3.Connection, meter: Meter) ->
     return results
 
 
-def related_questions(conn: sqlite3.Connection, chunks: list[dict], limit: int = 10) -> list[str]:
+def related_questions(conn: psycopg.Connection, chunks: list[dict], limit: int = 10) -> list[str]:
     """지금 조각 중 하나라도 같은 조각을 출처로 쓴 지난 질문 (승인·대기). 최근 것부터 limit개.
 
     - 같은 내용을 보고 만들면 개념 이름이 달라도 같은 질문이 나온다
@@ -368,7 +321,7 @@ def related_questions(conn: sqlite3.Connection, chunks: list[dict], limit: int =
     return found[:limit]
 
 
-def pending(conn: sqlite3.Connection) -> list[dict]:
+def pending(conn: psycopg.Connection) -> list[dict]:
     """status "대기"인 문제 목록 (오래된 것부터)."""
     rows = conn.execute(
         "SELECT id, concept, question, answer, points FROM questions "
@@ -387,10 +340,10 @@ def pending(conn: sqlite3.Connection) -> list[dict]:
     ]
 
 
-def review(qid: int, ok: bool, reason: str, graph, conn: sqlite3.Connection) -> None:
+def review(qid: int, ok: bool, reason: str, graph, conn: psycopg.Connection) -> None:
     """검토 대기 문제 하나를 이어간다: graph.invoke(Command(resume={"ok": ok, "reason": reason}), thread 설정)."""
     thread = conn.execute(
-        "SELECT thread FROM questions WHERE id = ?", (qid,)
+        "SELECT thread FROM questions WHERE id = %s", (qid,)
     ).fetchone()[0]
     graph.invoke(
         Command(resume={"ok": ok, "reason": reason}),
@@ -403,14 +356,11 @@ if __name__ == "__main__":
     # 실행: uv run --env-file .env python -m chagok.graph [개수, 기본 5]
     #       개수 0이면 만들지 않고 남은 검토 대기만 검토
     import sys
-    import tempfile
 
     import chagok.graph as me
 
     # 1. API 없이: 가짜 AI로 3개 만들기 → 껐다 켜고 승인·반려 → 대기 하나만 남는지
     real = (
-        me.DATA,
-        me.DB,
         me.judge,
         me.generate,
         me.check,
@@ -422,8 +372,6 @@ if __name__ == "__main__":
     from chagok.check import SentenceCheck, Verdict
     from chagok.retrieve import ChunkJudge, Judgment
 
-    me.DATA = Path(tempfile.mkdtemp()) / "data"
-    me.DB = me.DATA / "chagok.db"
     me.judge = lambda *_: Judgment(
         chunks=[ChunkJudge(id="a", relevant=True)],
         enough=True,
@@ -446,9 +394,11 @@ if __name__ == "__main__":
     fake_notes = {"점수": "a.md", "XOR 게이트": "a.md", "GRU": "b.md", "퍼셉트론": "a.md", "패딩": "b.md"}
     me.note_of = fake_notes.get
 
-    conn = me.open_db()
+    db.reset()  # 시험용 브랜치를 비우고 시작 (진짜 DB는 건드리지 않음)
+    conn = db.connect(test=True)
+    db.setup(conn)
     fake_meter = Meter(None)  # 가짜 노드는 Claude를 안 불러서 호출 0개
-    app = me.build_graph(lambda q: [{"id": "a", "text": "t"}], [], fake_meter, conn)
+    app = me.build_graph(lambda q: [{"id": "a", "text": "t"}], [], fake_meter, conn, test=True)
     made = me.generate_batch(2, app, conn, fake_meter)
     assert [(r["concept"], r["result"]) for r in made] == [
         ("점수", "개념 아님"),
@@ -462,20 +412,19 @@ if __name__ == "__main__":
     ops = summary(conn, [r["thread"] for r in made + again])
     assert (ops["runs"], ops["made"], ops["cost_per_question"]) == (4, 3, 0.0), ops
     conn.close()
-    conn = me.open_db()  # 다른 날 다시 켰다고 치고
-    app = me.build_graph(lambda q: [], [], None, conn)
+    conn = db.connect(test=True)  # 다른 날 다시 켰다고 치고
+    app = me.build_graph(lambda q: [], [], None, conn, test=True)
     first, second = [q["qid"] for q in me.pending(conn)][:2]
     me.review(first, True, "", app, conn)
     me.review(second, False, "너무 쉬움", app, conn)
     # 먼저 만든 GRU를 승인, XOR 게이트를 반려 → 승인한 GRU만 목차 날짜가 바뀜
     assert [q["concept"] for q in me.pending(conn)] == ["퍼셉트론"] and asked == ["GRU"]
     assert conn.execute(
-        "SELECT status, reason FROM questions WHERE id = ?", (second,)
+        "SELECT status, reason FROM questions WHERE id = %s", (second,)
     ).fetchone() == ("반려", "너무 쉬움")
     conn.close()
+    db.reset()
     (
-        me.DATA,
-        me.DB,
         me.judge,
         me.generate,
         me.check,
@@ -494,7 +443,8 @@ if __name__ == "__main__":
     from chagok.store import EMBED_MODEL
 
     count = int(sys.argv[1]) if sys.argv[1:] else 5
-    conn = me.open_db()
+    conn = db.connect()
+    db.setup(conn)
     client = Meter(anthropic.Anthropic())  # Claude 호출마다 토큰을 적는 기록기로 감쌈
     graph = None
     if count:

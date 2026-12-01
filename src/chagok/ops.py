@@ -16,9 +16,9 @@
     - 비용은 Anthropic 가격으로 계산한 추정값 (청구서 금액과 조금 다를 수 있음)
 """
 
-import sqlite3  # runs 표
 from datetime import date  # 실행한 날
 
+import psycopg  # Neon(Postgres) 연결 타입
 from langsmith import traceable  # Claude 호출을 LangSmith에 기록 (LANGSMITH_TRACING이 꺼져 있으면 아무 일 안 함)
 
 # 모델별 100만 토큰당 가격 (입력, 출력) 달러. 모델을 바꾸면 여기만 더한다
@@ -65,36 +65,8 @@ def cost(calls: list[tuple[str, int, int]]) -> float:
     return total
 
 
-def open_runs(conn: sqlite3.Connection) -> None:
-    """runs 표가 없으면 만든다.
-
-    runs 표
-        id INTEGER PRIMARY KEY, thread TEXT, concept TEXT,
-        result TEXT (대기 / 노트 부족 / 개념 아님 / 버림),
-        search_tries INTEGER, generate_tries INTEGER,
-        calls INTEGER (Claude 부른 횟수), input_tokens INTEGER, output_tokens INTEGER,
-        cost REAL (달러), seconds REAL, created TEXT
-    """
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS runs (
-            id INTEGER PRIMARY KEY,
-            thread TEXT,
-            concept TEXT,
-            result TEXT,
-            search_tries INTEGER,
-            generate_tries INTEGER,
-            calls INTEGER,
-            input_tokens INTEGER,
-            output_tokens INTEGER,
-            cost REAL,
-            seconds REAL,
-            created TEXT
-        )
-    """)
-
-
 def record_run(
-    conn: sqlite3.Connection,
+    conn: psycopg.Connection,
     thread: str,
     concept: str,
     result: str,
@@ -110,7 +82,7 @@ def record_run(
     conn.execute(
         "INSERT INTO runs (thread, concept, result, search_tries, generate_tries, "
         "calls, input_tokens, output_tokens, cost, seconds, created) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             thread,
             concept,
@@ -128,7 +100,7 @@ def record_run(
     conn.commit()
 
 
-def summary(conn: sqlite3.Connection, threads: list[str]) -> dict:
+def summary(conn: psycopg.Connection, threads: list[str]) -> dict:
     """실행들의 요약 (보통 이번 묶음의 thread들).
 
     출력: {
@@ -140,10 +112,9 @@ def summary(conn: sqlite3.Connection, threads: list[str]) -> dict:
     }
     - 만든 문제가 0개면 문제당 값은 None
     """
-    marks = ",".join("?" * len(threads))  # thread 개수만큼 "?,?,?"
     rows = conn.execute(
-        f"SELECT result, search_tries, generate_tries, cost, seconds FROM runs WHERE thread IN ({marks})",
-        threads,
+        "SELECT result, search_tries, generate_tries, cost, seconds FROM runs WHERE thread = ANY(%s)",
+        (threads,),  # 리스트를 통째로 넘김
     ).fetchall()
 
     n = len(rows)
@@ -162,8 +133,8 @@ def summary(conn: sqlite3.Connection, threads: list[str]) -> dict:
 
 
 if __name__ == "__main__":
-    # API 없이: 가짜 client로 Meter 기록, cost 계산, 메모리 DB에 runs 기록 → summary
-    # 실행: uv run python -m chagok.ops
+    # API 없이: 가짜 client로 Meter 기록, cost 계산, 시험용 브랜치에 runs 기록 → summary
+    # 실행: uv run --env-file .env python -m chagok.ops
     from types import SimpleNamespace
 
     H = "claude-haiku-5-5"
@@ -190,10 +161,12 @@ if __name__ == "__main__":
     # 2. cost: 100만 토큰당 가격
     assert cost([(H, 3000, 400)]) == 0.0005 and cost([]) == 0.0
 
-    # 3. runs 기록 → summary (실패한 실행 비용·시간도 만든 문제에 얹음)
-    conn = sqlite3.connect(":memory:")
-    open_runs(conn)
-    open_runs(conn)  # 두 번 불러도 괜찮은지
+    # 3. runs 기록 → summary (실패한 실행 비용·시간도 만든 문제에 얹음). Neon 시험용 브랜치
+    from chagok import db
+
+    db.reset()
+    conn = db.connect(test=True)
+    db.setup(conn)
     record_run(
         conn,
         "퍼셉트론#",
@@ -226,5 +199,6 @@ if __name__ == "__main__":
     assert (
         summary(conn, ["GAN#"])["cost_per_question"] is None
     )  # 만든 문제가 없으면 None
+    db.reset()
     print(r)
     print("OK")
