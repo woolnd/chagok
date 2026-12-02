@@ -31,7 +31,10 @@ from collections import Counter  # 조각 안 단어 개수 세기
 
 import faiss  # 벡터 검색
 from kiwipiepy import Kiwi  # 검색어 형태소 분석
-from sentence_transformers import CrossEncoder, SentenceTransformer  # 리랭커, 검색어 벡터화
+from sentence_transformers import (
+    CrossEncoder,
+    SentenceTransformer,
+)  # 리랭커, 검색어 벡터화
 
 from chagok.store import EF_SEARCH, EMBED_MODEL, HNSW_M, ROOT, STORE, tokenize
 
@@ -154,7 +157,9 @@ def search(
     return [chunks[i] for i in ids]
 
 
-def rerank(query: str, found: list[dict], reranker: CrossEncoder, keep: int = RERANK_KEEP) -> list[dict]:
+def rerank(
+    query: str, found: list[dict], reranker: CrossEncoder, keep: int = RERANK_KEEP
+) -> list[dict]:
     """리랭커가 (검색어, 조각)을 한 쌍씩 직접 읽고 점수를 매겨 다시 정렬, 상위 keep개만 남긴다.
 
     BM25·벡터는 검색어와 조각을 따로 보고 비교하지만, 리랭커는 둘을 같이 읽어서 더 정확하다.
@@ -167,8 +172,13 @@ def rerank(query: str, found: list[dict], reranker: CrossEncoder, keep: int = RE
 
 
 def is_hit(chunk_id: str, answers: list[str]) -> bool:
-    """조각이 정답인지. 정답과 같거나, 정답이 이 조각 아래 ### 소제목이면 맞힘."""
-    return any(a == chunk_id or a.startswith(chunk_id + " > ") for a in answers)
+    """조각이 정답인지. 정답과 같거나, 둘 중 하나가 다른 쪽 아래 소제목이면 맞힘 (## 조각 ↔ ### 정답, ### 조각 ↔ ## 정답)."""
+    return any(
+        a == chunk_id
+        or a.startswith(chunk_id + " > ")
+        or chunk_id.startswith(a + " > ")
+        for a in answers
+    )
 
 
 def first_hit_rank(ids: list[str], answers: list[str]) -> int | None:
@@ -214,7 +224,10 @@ if __name__ == "__main__":
         rerank_ranks[c["id"]] = first_hit_rank([ch["id"] for ch in kept], answers)
 
     def report(name: str, ranks: dict, ks: tuple[int, ...]) -> str:
-        recall = "  ".join(f"R@{k} {sum(r is not None and r <= k for r in ranks.values()) / n:.2f}" for k in ks)
+        recall = "  ".join(
+            f"R@{k} {sum(r is not None and r <= k for r in ranks.values()) / n:.2f}"
+            for k in ks
+        )
         mrr = sum(1 / r for r in ranks.values() if r) / n
         return f"{name}  {recall}  MRR {mrr:.3f}"
 
@@ -227,9 +240,15 @@ if __name__ == "__main__":
         exact_ids = set(search_vector(c["concept"], model, exact, TOP_K))
         overlaps.append(len(hnsw_ids & exact_ids) / TOP_K)
 
-    print(f"개념 {n}개, 조각 {len(chunks)}개 (노트 {len({ch['file'] for ch in chunks})}개, {EVAL_UNTIL}까지)")
+    print(
+        f"개념 {n}개, 조각 {len(chunks)}개 (노트 {len({ch['file'] for ch in chunks})}개, {EVAL_UNTIL}까지)"
+    )
     print(report(f"RRF {TOP_K}개   ", ranks, (1, 3, 5, 10)))
     print(report(f"리랭크 {RERANK_KEEP}개", rerank_ranks, (1, 3)))
     print(f"HNSW vs 전부 비교 겹침 {sum(overlaps) / n:.2f}")
-    misses = [f"{c['id']}({c['concept']}):{rerank_ranks[c['id']] or '-'}" for c in concepts if rerank_ranks[c["id"]] != 1]
+    misses = [
+        f"{c['id']}({c['concept']}):{rerank_ranks[c['id']] or '-'}"
+        for c in concepts
+        if rerank_ranks[c["id"]] != 1
+    ]
     print("리랭크 후 1등 아님: " + (", ".join(misses) or "없음"))
