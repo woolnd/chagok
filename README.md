@@ -290,7 +290,9 @@ experiments/exp-001.json (바꾼 값만)
 - DB (`db.py`): 앱 연결(`connect`)과 LangGraph 연결(`checkpointer`)을 따로 연다. 표는 `setup`이 만든다
   - Neon 무료 요금제: 쓸 때만 켜지고 몇 분 뒤 잠듦. 우리 사용량은 한 달 compute 10~15시간 (한도 100시간)
   - 시험·실험은 `test=True` → 시험용 브랜치. `reset`은 시험용 브랜치만 비울 수 있다
-- 메일 (`.github/workflows/mail.yml`): 평일 한국 시간 오전 7:30 (cron은 UTC라 `30 22 * * 0-4`)
+- 메일 (`.github/workflows/mail.yml`): 평일 한국 시간 오전 7:30, 8:30 두 번 (cron은 UTC라 `30 22`, `30 23 * * 0-4`)
+  - GitHub 예약 실행은 늦거나 빠질 수 있어 두 번. 오늘 이미 보냈으면 두 번째는 건너뜀 (`sent_today`)
+  - 날짜는 한국 기준 (GitHub 서버는 UTC라 아침 7:30이 전날로 찍힘)
   - `mail` 의존성 그룹만 설치 (httpx, psycopg, langgraph-checkpoint-postgres): torch·모델 없이 44MB, 버전은 uv.lock
   - 레포 Secrets: `RESEND_API_KEY`, `MAIL_TO`, `DATABASE_URL`
   - Actions 탭 → 평일 아침 메일 → Run workflow: "시험 발송"이 기본으로 켜져 있어 예시 문제만 보냄
