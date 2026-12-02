@@ -28,6 +28,7 @@ import csv  # 평가셋 읽기
 import json  # store/ 조각·단어 목록 읽기
 import math  # BM25의 log
 from collections import Counter  # 조각 안 단어 개수 세기
+from pathlib import Path  # 저장 폴더
 
 import faiss  # 벡터 검색
 from kiwipiepy import Kiwi  # 검색어 형태소 분석
@@ -52,11 +53,11 @@ BM25_K1 = 1.5  # 같은 단어가 여러 번 나올 때 점수가 얼마나 더 
 BM25_B = 0.75  # 긴 조각의 점수를 얼마나 깎을지
 
 
-def load_store() -> tuple[list[dict], list[list[str]], faiss.Index]:
-    """store/의 세 파일을 읽는다. 세 개 모두 i번째 = i번째 조각."""
-    chunks = json.loads((STORE / "chunks.json").read_text(encoding="utf-8"))
-    tokens = json.loads((STORE / "bm25_tokens.json").read_text(encoding="utf-8"))
-    index = faiss.read_index(str(STORE / "faiss.index"))
+def load_store(store: Path = STORE) -> tuple[list[dict], list[list[str]], faiss.Index]:
+    """store/의 세 파일을 읽는다. 세 개 모두 i번째 = i번째 조각. 실험은 store.STORES[단위] 폴더를 넘긴다."""
+    chunks = json.loads((store / "chunks.json").read_text(encoding="utf-8"))
+    tokens = json.loads((store / "bm25_tokens.json").read_text(encoding="utf-8"))
+    index = faiss.read_index(str(store / "faiss.index"))
 
     return chunks, tokens, index
 
@@ -157,15 +158,38 @@ def search(
     return [chunks[i] for i in ids]
 
 
+def windows(text: str, tokenizer, size: int = RERANK_MAX_LEN - 128) -> list[str]:
+    """리랭커 한도를 넘는 조각 글을 size 토큰씩 나눈다. 나눈 덩어리마다 머리말(첫 줄)을 다시 붙인다.
+
+    - 한도 안이면 [text] 그대로
+    - 128 = 머리말 + 검색어 + 특수 토큰 자리
+    ponytail: 겹치지 않게 자름. 경계에 걸친 문장은 반씩 나뉨, 놓치면 덩어리를 겹치게
+    """
+    if len(tokenizer(text)["input_ids"]) <= RERANK_MAX_LEN:
+        return [text]
+    header, _, body = text.partition("\n")
+    ids = tokenizer(body, add_special_tokens=False)["input_ids"]
+    return [header + "\n" + tokenizer.decode(ids[i : i + size]) for i in range(0, len(ids), size)]
+
+
 def rerank(
-    query: str, found: list[dict], reranker: CrossEncoder, keep: int = RERANK_KEEP
+    query: str, found: list[dict], reranker: CrossEncoder, keep: int = RERANK_KEEP, split: bool = False
 ) -> list[dict]:
     """리랭커가 (검색어, 조각)을 한 쌍씩 직접 읽고 점수를 매겨 다시 정렬, 상위 keep개만 남긴다.
 
     BM25·벡터는 검색어와 조각을 따로 보고 비교하지만, 리랭커는 둘을 같이 읽어서 더 정확하다.
     대신 느려서 RRF로 줄인 10개에만 쓴다.
+    - split=True: 한도를 넘는 조각은 windows로 나눠 읽고 가장 높은 점수를 조각 점수로 (조각은 그대로)
     """
-    scores = reranker.predict([(query, chunk["text"]) for chunk in found])
+    if split:
+        parts = [windows(chunk["text"], reranker.tokenizer) for chunk in found]
+        flat = reranker.predict([(query, w) for p in parts for w in p])
+        scores, i = [], 0
+        for p in parts:
+            scores.append(max(flat[i : i + len(p)]))
+            i += len(p)
+    else:
+        scores = reranker.predict([(query, chunk["text"]) for chunk in found])
     order = sorted(range(len(found)), key=lambda i: scores[i], reverse=True)[:keep]
 
     return [found[i] for i in order]

@@ -51,18 +51,21 @@ def make_chunk(note: dict, page: dict) -> dict:
     }
 
 
-def make_chunks(note: dict, unit: str = "##") -> list[dict]:
+def make_chunks(note: dict, unit: str = "##", too_long=None) -> list[dict]:
     """노트 하나의 모든 페이지를 조각으로 만든다.
 
     - unit "##": 페이지(## 섹션) 하나 = 조각 하나 (처음 값)
     - unit "###": 페이지를 ### 소제목으로 한 번 더 나눔. 도입 문단은 ## 소제목 그대로의 조각,
       ### 소제목은 "## 소제목 > ### 소제목". heading만 합친 페이지를 make_chunk에 넘겨 id·머리말을 맞춤
+    - unit "긴것만": too_long(조각 글)이 True인 페이지만 ### 로 나누고 나머지는 ## 그대로
+      (too_long은 store.reranker_too_long: 리랭커 한도를 넘는지)
     """
-    if unit == "##":
-        return [make_chunk(note, page) for page in note["pages"]]
-
     chunks = []
     for page in note["pages"]:
+        whole = make_chunk(note, page)
+        if unit == "##" or (unit == "긴것만" and not too_long(whole["text"])):
+            chunks.append(whole)
+            continue
         for s in split_sections(page["text"]):
             heading = page["heading"] + (" > " + s["heading"] if s["heading"] else "")
             chunks.append(make_chunk(note, {"page": page["page"], "heading": heading, "text": s["text"]}))
