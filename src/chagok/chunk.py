@@ -16,7 +16,7 @@
 
 from pathlib import Path
 
-from chagok.parse import parse_note
+from chagok.parse import parse_note, split_sections
 
 
 def make_header(title: str, date: str, heading: str) -> str:
@@ -51,13 +51,21 @@ def make_chunk(note: dict, page: dict) -> dict:
     }
 
 
-def make_chunks(note: dict) -> list[dict]:
-    """노트 하나의 모든 페이지를 조각으로 만든다."""
+def make_chunks(note: dict, unit: str = "##") -> list[dict]:
+    """노트 하나의 모든 페이지를 조각으로 만든다.
+
+    - unit "##": 페이지(## 섹션) 하나 = 조각 하나 (처음 값)
+    - unit "###": 페이지를 ### 소제목으로 한 번 더 나눔. 도입 문단은 ## 소제목 그대로의 조각,
+      ### 소제목은 "## 소제목 > ### 소제목". heading만 합친 페이지를 make_chunk에 넘겨 id·머리말을 맞춤
+    """
+    if unit == "##":
+        return [make_chunk(note, page) for page in note["pages"]]
 
     chunks = []
     for page in note["pages"]:
-        chunk = make_chunk(note, page)
-        chunks.append(chunk)
+        for s in split_sections(page["text"]):
+            heading = page["heading"] + (" > " + s["heading"] if s["heading"] else "")
+            chunks.append(make_chunk(note, {"page": page["page"], "heading": heading, "text": s["text"]}))
 
     return chunks
 
