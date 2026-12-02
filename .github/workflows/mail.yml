@@ -3,7 +3,10 @@ name: 평일 아침 메일
 
 on:
   schedule:
-    - cron: "30 22 * * 0-4"   # UTC 기준. 한국 시간 월~금 오전 7:30 (= UTC 전날 22:30, 일~목)
+    # UTC 기준. 한국 시간 월~금 오전 7:30, 8:30 (= UTC 전날 22:30, 23:30, 일~목)
+    # GitHub 예약 실행은 늦거나 빠질 수 있어서 두 번. 먼저 보낸 실행이 있으면 두 번째는 건너뜀 (mail.sent_today)
+    - cron: "30 22 * * 0-4"
+    - cron: "30 23 * * 0-4"
   workflow_dispatch:          # GitHub 화면 Actions 탭에서 버튼으로 바로 돌리기
     inputs:
       test:

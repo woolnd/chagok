@@ -22,7 +22,8 @@
 
 import html  # AI가 만든 글을 HTML에 넣기 전에 escape (<eos>, x < y가 깨지지 않게)
 import os  # .env 값 읽기
-from datetime import date  # 보낸 날
+from datetime import datetime  # 보낸 날
+from zoneinfo import ZoneInfo  # 한국 날짜 (GitHub Actions 서버는 UTC라)
 
 import httpx  # Resend API 요청 (이미 설치돼 있음)
 import psycopg  # Neon(Postgres) 연결 타입
@@ -172,7 +173,7 @@ def format_mail(q: dict) -> tuple[str, str]:
     - preheader: f"오늘의 복습 · {개념}" (받은편지함 목록에 답이 새지 않게)
     """
     e = html.escape
-    today = date.today()
+    today = datetime.now(ZoneInfo("Asia/Seoul")).date()  # 메일 머리의 요일·날짜도 한국 기준
 
     subject = f"[차곡] 오늘의 복습 · {q['concept']}"
     # 노트 제목: 첫 출처 "파일#제목 > 소제목"에서 "제목" (출처가 없으면 빈 글자)
@@ -208,12 +209,20 @@ def send(to: list[str], subject: str, body: str) -> str:
     return response.json()["id"]
 
 
+def today() -> str:
+    """한국 날짜 "2026-12-02". GitHub Actions 서버는 UTC라 date.today()를 쓰면
+    한국 아침 7:30(= UTC 전날 22:30)에 전날 날짜가 찍힌다."""
+    return datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()
+
+
+def sent_today(conn: psycopg.Connection) -> bool:
+    """오늘(한국 날짜) 이미 보낸 문제가 있나. 예약을 두 번 걸어 둬서 두 번째 실행은 여기서 건너뜀."""
+    return conn.execute("SELECT 1 FROM questions WHERE sent = %s LIMIT 1", (today(),)).fetchone() is not None
+
+
 def mark_sent(conn: psycopg.Connection, qid: int) -> None:
-    """보낸 문제의 sent를 오늘 날짜로."""
-    conn.execute(
-        "UPDATE questions SET sent = %s WHERE id = %s", (date.today().isoformat(), qid)
-    )
-    conn.commit()
+    """보낸 문제의 sent를 오늘(한국 날짜)로."""
+    conn.execute("UPDATE questions SET sent = %s WHERE id = %s", (today(), qid))
 
 
 def self_test() -> None:
@@ -232,7 +241,9 @@ def self_test() -> None:
     subject, body = format_mail(q)
     assert subject == "[차곡] 오늘의 복습 · C"
     assert "x &lt; y?" in body and "첫 줄<br>둘째 줄" in body and "1. 소제목 (n.md)" in body and ">노트</span>" in body
+    assert not sent_today(conn)
     mark_sent(conn, q["qid"])
+    assert sent_today(conn)  # 두 번째 예약 실행은 건너뜀
     assert next_question(conn)["concept"] == "A"  # 보낸 건 다시 안 나옴
     conn.close()
     db.reset()
@@ -266,6 +277,9 @@ if __name__ == "__main__":
 
     conn = db.connect()
     db.setup(conn)
+    if sent_today(conn):  # 예약을 두 번(7:30, 8:30) 걸어 둬서, 먼저 보낸 실행이 있으면 건너뜀
+        print(f"오늘({today()}) 이미 보냄. 건너뜀")
+        sys.exit()
     q = next_question(conn)
     if q is None:
         print("보낼 승인 문제가 없음. 주말에 문제를 만들고 검토하세요 (python -m chagok.graph)")
