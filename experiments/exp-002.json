@@ -1,0 +1,13 @@
+{
+  "name": "exp-002",
+  "changed": "A. 리랭커 나눠 읽기 (긴 조각은 나눠 점수, 조각은 ## 그대로)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "rerank_split": true
+}

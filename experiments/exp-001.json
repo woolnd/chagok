@@ -1,0 +1,12 @@
+{
+  "name": "exp-001",
+  "changed": "기준선 다시 (노트 추가 후, 조각 109개)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}
