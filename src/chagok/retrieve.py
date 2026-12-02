@@ -78,21 +78,25 @@ def judge(concept: str, chunks: list[dict], client: anthropic.Anthropic) -> Judg
         f'위 노트 조각이 "{concept}" 문제를 만들기에 충분한지 판단하라.'
     )
 
-    response = client.messages.parse(
-        model=RETRIEVE_MODEL,
-        max_tokens=MAX_TOKENS,
-        system=RETRIEVE_SYSTEM,
-        messages=[{"role": "user", "content": user}],
-        output_format=Judgment,
+    for _ in range(2):
+        response = client.messages.parse(
+            model=RETRIEVE_MODEL,
+            max_tokens=MAX_TOKENS,
+            system=RETRIEVE_SYSTEM,
+            messages=[{"role": "user", "content": user}],
+            output_format=Judgment,
+        )
+
+        if response.stop_reason in ("refusal", "max_tokens"):
+            raise RuntimeError(f"{concept}: 검색 판단 실패 ({response.stop_reason})")
+
+        judgment = response.parsed_output
+        if len(judgment.chunks) == len(chunks):
+            return judgment
+
+    raise RuntimeError(
+        f"{concept}: 조각 {len(chunks)}개인데 판정 {len(judgment.chunks)}개"
     )
-
-    if response.stop_reason in ("refusal", "max_tokens"):
-        raise RuntimeError(f"{concept}: 검색 판단 실패 ({response.stop_reason})")
-
-    judgment = response.parsed_output
-    if len(judgment.chunks) != len(chunks):
-        raise RuntimeError(f"{concept}: 조각 {len(chunks)}개인데 판정 {len(judgment.chunks)}개")
-    return judgment
 
 
 def retrieve(
@@ -120,7 +124,9 @@ def retrieve(
             return (found, tries)
         if not judgement.is_concept:
             return None, tries
-        query = judgement.new_query.strip() or concept  # 새 검색어를 비워 보내면 빈 검색이 되지 않게
+        query = (
+            judgement.new_query.strip() or concept
+        )  # 새 검색어를 비워 보내면 빈 검색이 되지 않게
     return None, tries
 
 
@@ -135,12 +141,28 @@ if __name__ == "__main__":
     from kiwipiepy import Kiwi
     from sentence_transformers import CrossEncoder, SentenceTransformer
 
-    from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, is_hit, load_store, rerank, search
+    from chagok.search import (
+        RERANK_MAX_LEN,
+        RERANK_MODEL,
+        is_hit,
+        load_store,
+        rerank,
+        search,
+    )
     from chagok.store import EMBED_MODEL, ROOT
 
     # precision은 API 없이 먼저 확인
     yes, no = ChunkJudge(id="a", relevant=True), ChunkJudge(id="b", relevant=False)
-    assert Judgment(chunks=[yes, yes, no], enough=True, missing="", new_query="", is_concept=True).precision == 2 / 3
+    assert (
+        Judgment(
+            chunks=[yes, yes, no],
+            enough=True,
+            missing="",
+            new_query="",
+            is_concept=True,
+        ).precision
+        == 2 / 3
+    )
 
     chunks, docs, index = load_store()
     kiwi = Kiwi()
@@ -156,7 +178,10 @@ if __name__ == "__main__":
     else:
         with open(ROOT / "eval" / "concepts.csv", encoding="utf-8") as f:
             concepts = list(csv.DictReader(f))
-        concepts += [{"concept": n, "answers": ""} for n in ["GAN", "멀티헤드 어텐션", "긍정적 예", "점수", "임계값"]]
+        concepts += [
+            {"concept": n, "answers": ""}
+            for n in ["GAN", "멀티헤드 어텐션", "긍정적 예", "점수", "임계값"]
+        ]
 
     first_precisions = []
     counts = {"충분": 0, "다시 찾음": 0, "노트 부족": 0, "개념 아님": 0}
@@ -183,7 +208,11 @@ if __name__ == "__main__":
             print(f"\n=== {c['concept']} → {result} (정밀도 {first.precision:.2f})")
             for query, j in tries:
                 marks = " ".join("O" if ch.relevant else "X" for ch in j.chunks)
-                state = "개념 아님" if not j.is_concept else "충분" if j.enough else "부족: " + j.missing
+                state = (
+                    "개념 아님"
+                    if not j.is_concept
+                    else "충분" if j.enough else "부족: " + j.missing
+                )
                 print(f"  검색어 {query!r}: [{marks}] {state}")
 
     n = len(concepts)

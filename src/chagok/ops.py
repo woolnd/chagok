@@ -107,13 +107,14 @@ def summary(conn: psycopg.Connection, threads: list[str]) -> dict:
         "runs": 실행 수, "made": 결과가 "대기"인 수 (= 만든 문제 수),
         "cost_per_question": 전체 비용 ÷ 만든 문제 수 (실패한 실행 비용까지 문제에 나눠 얹음),
         "seconds_per_question": 전체 시간 ÷ 만든 문제 수,
+        "input_tokens_per_question": 전체 입력 토큰 ÷ 만든 문제 수,
         "regenerate_rate": 다시 만든 적 있는 실행 ÷ 생성까지 간 실행,
         "research_rate": 다시 찾은 적 있는 실행 ÷ 전체 실행,
     }
     - 만든 문제가 0개면 문제당 값은 None
     """
     rows = conn.execute(
-        "SELECT result, search_tries, generate_tries, cost, seconds FROM runs WHERE thread = ANY(%s)",
+        "SELECT result, search_tries, generate_tries, cost, seconds, input_tokens FROM runs WHERE thread = ANY(%s)",
         (threads,),  # 리스트를 통째로 넘김
     ).fetchall()
 
@@ -125,6 +126,7 @@ def summary(conn: psycopg.Connection, threads: list[str]) -> dict:
         "made": made,
         "cost_per_question": sum(r[3] for r in rows) / made if made else None,
         "seconds_per_question": sum(r[4] for r in rows) / made if made else None,
+        "input_tokens_per_question": sum(r[5] for r in rows) / made if made else None,
         "regenerate_rate": (
             sum(r[2] > 0 for r in generated) / len(generated) if generated else None
         ),

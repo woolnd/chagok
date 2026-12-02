@@ -1,0 +1,13 @@
+{
+  "name": "exp-003",
+  "changed": "B. 리랭커 한도를 넘는 조각만 ###로",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "chunk_unit": "긴것만"
+}

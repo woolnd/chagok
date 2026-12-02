@@ -48,6 +48,8 @@ DEFAULTS = {
     "rerank_keep": 3,
     "ef_search": 64,
     "wiki_on": True,
+    "chunk_unit": "##",  # 조각 단위: "##" / "긴것만" / "###" (store.STORES 폴더, 먼저 python -m chagok.store 단위)
+    "rerank_split": False,  # True면 리랭커 한도를 넘는 조각을 나눠 읽기 (search.rerank)
 }
 
 
@@ -159,6 +161,7 @@ def scores(results: list[dict], grades: list, ops_summary: dict, search: dict) -
         "research_rate": ops_summary["research_rate"] or 0.0,
         "cost_per_question": ops_summary["cost_per_question"] or 0.0,
         "seconds_per_question": ops_summary["seconds_per_question"] or 0.0,
+        "input_tokens_per_question": ops_summary["input_tokens_per_question"] or 0.0,
         **search,
     }
 
@@ -172,7 +175,7 @@ def report_line(cfg: dict, s: dict) -> str:
         f"| {cfg['name']} | {cfg['changed']} "
         f"| {s['approval']:.2f} ({s['approved']}/{s['made']}) "
         f"| R@1 {s['recall@1']:.2f} · 정밀도 {s['precision']:.2f} · 근거 {s['grounded_rate']:.2f}"
-        f" · 다시 만듦 {s['regenerate_rate']:.2f} "
+        f" · 다시 만듦 {s['regenerate_rate']:.2f} · 입력 토큰 {s['input_tokens_per_question']:,.0f} · 조각 {s['chunks']}개 "
         f"| ${s['cost_per_question']:.4f} | {s['seconds_per_question']:.0f}초 |  |"
     )
 
@@ -206,7 +209,7 @@ if __name__ == "__main__":
     from chagok.generate import EXAMPLES, load_examples
     from chagok.ops import Meter, summary
     from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, load_store, rerank, search
-    from chagok.store import EMBED_MODEL
+    from chagok.store import EMBED_MODEL, STORES
 
     # 1. API 없이: 설정 오타, 보고서 한 줄 모양
     tmp = Path(tempfile.mkdtemp())
@@ -218,7 +221,7 @@ if __name__ == "__main__":
         pass
     line = report_line(DEFAULTS, {"approval": 0.75, "approved": 21, "made": 28, "recall@1": 0.97, "precision": 0.63,
                                   "grounded_rate": 1.0, "regenerate_rate": 0.1, "cost_per_question": 0.0028,
-                                  "seconds_per_question": 17.2})
+                                  "seconds_per_question": 17.2, "input_tokens_per_question": 21000, "chunks": 109})
     assert line.count("|") == 8, line  # 칸 7개
 
     # 2. 설정
@@ -229,14 +232,16 @@ if __name__ == "__main__":
         concepts = list(csv.DictReader(f))[:limit]
     print(f"{cfg['name']} · {cfg['changed']} · 개념 {len(concepts)}개")
 
-    chunks, docs, index = load_store()
+    store = STORES[cfg["chunk_unit"]]
+    assert (store / "chunks.json").exists(), f"먼저 적재: uv run python -m chagok.store {cfg['chunk_unit']}"
+    chunks, docs, index = load_store(store)
     index.hnsw.efSearch = cfg["ef_search"]
     kiwi, model = Kiwi(), SentenceTransformer(EMBED_MODEL)
     reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
 
     def find(query: str) -> list[dict]:
         found = search(query, kiwi, model, chunks, docs, index, k=cfg["top_k"])
-        return rerank(query, found, reranker, keep=cfg["rerank_keep"])
+        return rerank(query, found, reranker, keep=cfg["rerank_keep"], split=cfg["rerank_split"])
 
     # 3. 검색 점수
     search_result = search_scores(concepts, find)
@@ -258,6 +263,7 @@ if __name__ == "__main__":
 
     # 6. 점수 → 보고서
     s = scores(results, grades, summary(conn, [r["thread"] for r in results]), search_result)
+    s["chunks"] = len(chunks)
     line = report_line(cfg, s)
     print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items()}, ensure_ascii=False))
     print(line)

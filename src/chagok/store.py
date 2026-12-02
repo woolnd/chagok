@@ -29,6 +29,8 @@ from chagok.parse import parse_note
 ROOT = Path(__file__).parents[2]
 RAW = ROOT / "raw"
 STORE = ROOT / "store"
+# 청킹 단위별 저장 폴더 (실험용). 운영은 "##" = store/
+STORES = {"##": STORE, "긴것만": ROOT / "store-long", "###": ROOT / "store-h3"}
 
 # BM25에 남길 kiwi 품사
 #   남김: NNG 일반명사(기울기), NNP 고유명사, SL 영어(LSTM), SN 숫자(0),
@@ -42,16 +44,30 @@ HNSW_M = 16
 EF_SEARCH = 64
 
 
-def load_chunks(raw: Path) -> list[dict]:
-    """raw/의 노트를 전부 파싱·청킹해서 조각 목록으로 만든다."""
+def load_chunks(raw: Path, unit: str = "##") -> list[dict]:
+    """raw/의 노트를 전부 파싱·청킹해서 조각 목록으로 만든다. unit은 chunk.make_chunks 참고."""
+    too_long = reranker_too_long() if unit == "긴것만" else None
     paths = sorted(raw.glob("*.md"))
     chunks = []
     for path in paths:
         note = parse_note(path)
-        note_chunks = make_chunks(note)
+        note_chunks = make_chunks(note, unit, too_long)
         chunks.extend(note_chunks)
 
     return chunks
+
+
+def reranker_too_long():
+    """조각 글이 리랭커 한도(RERANK_MAX_LEN 토큰)를 넘는지 재는 함수를 돌려준다. 리랭커 토크나이저 기준.
+
+    ponytail: 검색어 토큰(10개 안팎)은 빼고 잼. 한도에 딱 걸친 조각은 끝 몇 토큰이 잘릴 수 있음
+    """
+    from transformers import AutoTokenizer
+
+    from chagok.search import RERANK_MAX_LEN, RERANK_MODEL  # search가 store를 불러서 함수 안에서
+
+    tokenizer = AutoTokenizer.from_pretrained(RERANK_MODEL)
+    return lambda text: len(tokenizer(text)["input_ids"]) > RERANK_MAX_LEN
 
 
 def save_chunks(chunks: list[dict], path: Path) -> None:
@@ -101,25 +117,31 @@ def save_faiss(chunks: list[dict], path: Path) -> None:
     faiss.write_index(index, str(path))
 
 
-def ingest() -> None:
-    """raw/ 전체를 적재한다. 새 노트가 생기면 이것만 다시 돌린다."""
-    STORE.mkdir(exist_ok=True)
-    chunks = load_chunks(RAW)
-    save_chunks(chunks, STORE / "chunks.json")
-    save_bm25(chunks, STORE / "bm25_tokens.json")
-    save_faiss(chunks, STORE / "faiss.index")
+def ingest(unit: str = "##") -> None:
+    """raw/ 전체를 적재한다. 새 노트가 생기면 이것만 다시 돌린다. unit을 바꾸면 STORES[unit] 폴더에 따로."""
+    store = STORES[unit]
+    store.mkdir(exist_ok=True)
+    chunks = load_chunks(RAW, unit)
+    save_chunks(chunks, store / "chunks.json")
+    save_bm25(chunks, store / "bm25_tokens.json")
+    save_faiss(chunks, store / "faiss.index")
 
 
 if __name__ == "__main__":
-    # raw/ 전체를 적재하고 확인 (실행: uv run python -m chagok.store)
-    ingest()
+    # raw/ 전체를 적재하고 확인 (실행: uv run python -m chagok.store [긴것만|###])
+    #   단위를 주면 실험용 폴더(store-long/, store-h3/)에 따로. 안 주면 운영 store/
+    import sys
+
+    unit = sys.argv[1] if len(sys.argv) > 1 else "##"
+    ingest(unit)
+    STORE = STORES[unit]
 
     chunks = json.loads((STORE / "chunks.json").read_text(encoding="utf-8"))
     tokens = json.loads((STORE / "bm25_tokens.json").read_text(encoding="utf-8"))
     index = faiss.read_index(str(STORE / "faiss.index"))
 
     # 세 파일의 개수가 조각 수와 같은지 (i번째 = i번째 조각)
-    assert len(chunks) == len(load_chunks(RAW)), len(chunks)
+    assert len(chunks) == len(load_chunks(RAW, unit)), len(chunks)
     assert len(tokens) == len(chunks), len(tokens)
     assert index.ntotal == len(chunks), index.ntotal
 
@@ -134,6 +156,6 @@ if __name__ == "__main__":
     _, top = index.search(vectors, 1)
     assert all(top[i][0] == i for i in range(len(chunks))), [i for i in range(len(chunks)) if top[i][0] != i]
 
-    print(f"조각 {len(chunks)}개 → chunks.json, bm25_tokens.json, faiss.index 저장")
+    print(f"조각 {len(chunks)}개 → {STORE.name}/chunks.json, bm25_tokens.json, faiss.index 저장")
     print(f"첫 조각 단어 {len(tokens[0])}개: {tokens[0][:10]}")
     print("OK")

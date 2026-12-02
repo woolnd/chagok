@@ -54,6 +54,23 @@ def split_pages(text: str) -> list[dict]:
     return split_pages
 
 
+def split_sections(text: str) -> list[dict]:
+    """페이지 본문을 '### ' 기준으로 나눈다 (청킹 단위 "###"용).
+
+    출력: [{"heading": "", "text": "도입 문단"}, {"heading": "SGD", "text": "..."}, ...]
+      - 첫 ### 앞 도입 문단은 heading "" (비었으면 넣지 않음)
+      - ###가 없으면 [{"heading": "", "text": 본문 전체}]
+    """
+    splits = re.split(r"^### ", text, flags=re.M)
+    sections = [{"heading": "", "text": splits[0].strip()}] if splits[0].strip() else []
+
+    for section in splits[1:]:
+        heading, _, body = section.partition("\n")
+        sections.append({"heading": heading.strip(), "text": body.strip()})
+
+    return sections
+
+
 def parse_note(path: Path) -> dict:
     """위 함수들을 차례로 불러 노트 하나를 파싱한다.
 

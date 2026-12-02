@@ -4,6 +4,8 @@ __pycache__/
 
 # 적재 결과 (uv run python -m chagok.store 로 다시 만듦)
 store/
+store-long/
+store-h3/
 .DS_Store
 .obsidian/
 
