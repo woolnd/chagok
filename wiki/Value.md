@@ -1,19 +1,22 @@
 # Value
 
 ## 정의
-Value는 Scaled Dot-Product Attention에서 실제로 가져올 정보를 담은 벡터다. 입력 단어 벡터 x에 가중치 행렬 W_V를 곱해 V = X × W_V로 만든다.
+트랜스포머는 어텐션의 역할을 세 벡터로 나눠 부른다. Query(Q)는 지금 무엇을 찾고 있는가, Key(K)는 각 단어가 어떤 정보를 가졌는지 나타내는 표지, Value(V)는 실제로 가져올 정보이다.
 
 ## 핵심 포인트
-- Value는 실제로 가져올 정보를 나타내며, 가중합의 대상이 된다
-- Q, K, V는 각 단어 벡터 X에 서로 다른 가중치 행렬 W_Q, W_K, W_V를 곱해 따로 만든다
-- Attention(Q, K, V) = softmax(Q × Kᵀ / √d_k) × V에서 V는 소프트맥스 가중치로 가중합된다
+- Q, K, V는 각 단어 벡터 x에 서로 다른 가중치 행렬 W_Q, W_K, W_V를 곱해 따로 만든다(Q = X × W_Q, K = X × W_K, V = X × W_V).
+- W_Q, W_K, W_V는 학습되는 매개변수이므로 표현력이 높아지며, 매개변수가 없었던 앞의 Attention 계층과 다른 점이다.
+- 도서관 검색에 비유하면 Query는 검색어, Key는 책의 제목과 키워드, Value는 책의 실제 내용이다.
 
 ## 관련 개념
-- [[Query]]
-- [[Scaled Dot-Product Attention]]
-- [[멀티헤드 어텐션]]
 - [[셀프어텐션]]
+- [[Scaled Dot-Product Attention]]
+- [[어텐션]]
+- [[Attention 계층]]
 - [[트랜스포머]]
+- [[가중합]]
+- [[소프트맥스 함수]]
+- [[내적 어텐션]]
 
 ## 출처
-- 2026-11-17_attention.md#어텐션 > 14. 트랜스포머의 구조
+- 2026-11-17_attention.md#어텐션 > 15. 셀프어텐션 계산

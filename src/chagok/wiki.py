@@ -24,6 +24,7 @@
     - 켜고 끌 수 있다 (WIKI_ON). "검색만" vs "위키 + 검색"을 승인율로 비교하려고
 """
 
+import json  # 위키 그래프 데이터 (docs/graph.json)
 import re  # 소제목 꺼내기
 from pathlib import Path  # 페이지 경로
 
@@ -307,6 +308,27 @@ def note_of(name: str) -> str:
     return first.removeprefix("- ").partition("#")[0]
 
 
+def save_graph(path: Path = ROOT / "docs" / "graph.json") -> None:
+    """위키 그래프 데이터 (docs/graph.html이 읽음). 위키를 다시 만들면 같이 다시 만든다.
+
+    {"nodes": [{"id": 개념, "note": 첫 출처 노트 제목, "file": "wiki/파일.md"}],
+     "links": [{"source": 개념, "target": 관련 개념}]}  ← 목차에 있는 개념끼리만, 같은 쌍은 한 번
+    """
+    names = list(load_index())
+    nodes, links, seen = [], [], set()
+    for name in names:
+        text = load_page(name)
+        first = text.split("## 출처\n")[1].split("\n")[0]
+        nodes.append({"id": name, "note": first.partition("#")[2].partition(" > ")[0],
+                      "file": f"wiki/{page_path(name).name}"})
+        for r in re.findall(r"\[\[(.+?)\]\]", text):
+            pair = tuple(sorted((name, r)))
+            if r in names and r != name and pair not in seen:
+                seen.add(pair)
+                links.append({"source": name, "target": r})
+    path.write_text(json.dumps({"nodes": nodes, "links": links}, ensure_ascii=False), encoding="utf-8")
+
+
 def load_index() -> dict[str, str]:
     """index.md → {개념 이름: 마지막 출제 날짜}. 한 번도 안 냈으면 "-".
 
@@ -501,6 +523,7 @@ if __name__ == "__main__":
         )
         assert all(r[4:-2] in index for r in related if r), (name, related)
 
+    save_graph()
     print(f"노트 {len(notes)}개 → 새 개념 {len(added)}개, 목차 {len(index)}개")
     print(", ".join(added))
     if added:

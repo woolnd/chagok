@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" font-family="Pretendard, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f0f7ff"/>
+      <stop offset="1" stop-color="#dbeefe"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#bae6fd"/>
+      <stop offset="0.5" stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="1"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#0369a1" flood-opacity="0.16"/>
+    </filter>
+    <clipPath id="card"><rect x="700" y="56" width="500" height="528" rx="24"/></clipPath>
+  </defs>
+
+  <!-- 배경 -->
+  <rect width="1280" height="640" rx="28" fill="url(#bg)"/>
+  <circle cx="1180" cy="40" r="180" fill="#bae6fd" opacity="0.35"/>
+  <circle cx="60" cy="620" r="140" fill="#bae6fd" opacity="0.3"/>
+
+  <!-- 왼쪽: 소개 -->
+  <g transform="translate(88,0)">
+    <rect x="0" y="122" width="214" height="36" rx="18" fill="#e0f2fe"/>
+    <circle cx="20" cy="140" r="5" fill="#0284c7"/>
+    <text x="34" y="146" font-size="16" font-weight="700" fill="#0284c7">평일 아침 7:30 · 복습 메일</text>
+
+    <text x="-4" y="252" font-size="96" font-weight="800" fill="#0f172a" letter-spacing="-2">차곡</text>
+    <text x="0" y="314" font-size="28" font-weight="500" fill="#334155">내가 쓴 학습 노트로 만든 복습 문제를,</text>
+    <text x="0" y="354" font-size="28" font-weight="500" fill="#334155">평일 아침마다 한 통씩.</text>
+
+    <!-- 흐름 -->
+    <g font-size="15" font-weight="600">
+      <rect x="0" y="404" width="56" height="34" rx="10" fill="#ffffff" stroke="#bae6fd"/>
+      <text x="28" y="426" text-anchor="middle" fill="#0369a1">노트</text>
+      <text x="66" y="427" fill="#7dd3fc">→</text>
+      <rect x="86" y="404" width="56" height="34" rx="10" fill="#ffffff" stroke="#bae6fd"/>
+      <text x="114" y="426" text-anchor="middle" fill="#0369a1">검색</text>
+      <text x="152" y="427" fill="#7dd3fc">→</text>
+      <rect x="172" y="404" width="74" height="34" rx="10" fill="#ffffff" stroke="#bae6fd"/>
+      <text x="209" y="426" text-anchor="middle" fill="#0369a1">문제 생성</text>
+      <text x="256" y="427" fill="#7dd3fc">→</text>
+      <rect x="276" y="404" width="74" height="34" rx="10" fill="#ffffff" stroke="#bae6fd"/>
+      <text x="313" y="426" text-anchor="middle" fill="#0369a1">AI 검사</text>
+      <text x="360" y="427" fill="#7dd3fc">→</text>
+      <rect x="380" y="404" width="74" height="34" rx="10" fill="#0284c7"/>
+      <text x="417" y="426" text-anchor="middle" fill="#ffffff">내 검토</text>
+      <text x="464" y="427" fill="#7dd3fc">→</text>
+      <rect x="484" y="404" width="56" height="34" rx="10" fill="#ffffff" stroke="#bae6fd"/>
+      <text x="512" y="426" text-anchor="middle" fill="#0369a1">메일</text>
+    </g>
+
+    <circle cx="11" cy="488" r="11" fill="#0284c7"/>
+    <path d="M5.5 488.5 l4 4 l7.5 -8" fill="none" stroke="#ffffff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="32" y="494" font-size="18" font-weight="600" fill="#0f172a">내가 한 번 확인한 문제만 나갑니다</text>
+  </g>
+
+  <!-- 오른쪽: 메일 카드 (mail.py TEMPLATE 모양) -->
+  <rect x="700" y="56" width="500" height="528" rx="24" fill="#ffffff" stroke="#e0f2fe" filter="url(#shadow)"/>
+  <g clip-path="url(#card)">
+    <rect x="700" y="56" width="500" height="7" fill="url(#bar)"/>
+
+    <!-- 머리 -->
+    <text x="730" y="104" font-size="20" font-weight="700" fill="#0f172a">차곡</text>
+    <rect x="782" y="86" width="112" height="24" rx="12" fill="#e0f2fe"/>
+    <text x="838" y="103" text-anchor="middle" font-size="13" font-weight="600" fill="#0284c7">목요 모닝 레터</text>
+    <text x="1170" y="103" text-anchor="end" font-size="14" fill="#64748b">12월 3일</text>
+    <line x1="700" y1="126" x2="1200" y2="126" stroke="#f1f5f9"/>
+
+    <!-- 태그 -->
+    <rect x="730" y="146" width="62" height="28" rx="8" fill="#e0f2fe"/>
+    <text x="761" y="165" text-anchor="middle" font-size="13" font-weight="700" fill="#0369a1">신경망</text>
+    <rect x="800" y="146" width="62" height="28" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="831" y="165" text-anchor="middle" font-size="13" fill="#64748b">신경망</text>
+
+    <!-- 안내 -->
+    <rect x="730" y="190" width="440" height="66" rx="12" fill="#f0f9ff" stroke="#bae6fd"/>
+    <text x="748" y="218" font-size="14" fill="#334155">출근길이나 커피를 기다리며, 아래 질문의 답을</text>
+    <text x="748" y="240" font-size="14" fill="#334155">1분간 머릿속으로 떠올려 보세요.</text>
+
+    <!-- 질문 -->
+    <text x="730" y="292" font-size="13" font-weight="700" fill="#0284c7" letter-spacing="0.5">● 오늘의 질문</text>
+    <text x="730" y="330" font-size="23" font-weight="700" fill="#0f172a">퍼셉트론의 단점이 무엇이며, 신경망이</text>
+    <text x="730" y="364" font-size="23" font-weight="700" fill="#0f172a">이 단점을 어떻게 해결하는지</text>
+    <text x="730" y="398" font-size="23" font-weight="700" fill="#0f172a">설명하시오.</text>
+
+    <text x="950" y="446" text-anchor="middle" font-size="14" fill="#94a3b8">↓ 생각을 정리한 뒤 내려서 답 확인</text>
+
+    <!-- 모범 답안 (아래로 흐려짐) -->
+    <rect x="730" y="478" width="440" height="140" rx="12" fill="#f8fbff" stroke="#e0f2fe"/>
+    <text x="750" y="510" font-size="15" font-weight="700" fill="#0f172a">💡 모범 답안</text>
+    <rect x="750" y="528" width="390" height="10" rx="5" fill="#e2e8f0"/>
+    <rect x="750" y="548" width="340" height="10" rx="5" fill="#e2e8f0"/>
+    <rect x="700" y="470" width="500" height="114" fill="url(#fade)"/>
+  </g>
+</svg>
