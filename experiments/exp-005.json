@@ -1,0 +1,13 @@
+{
+  "name": "exp-005",
+  "changed": "평가셋 보강 (개념 30 → 55, 노트 16개), 설정은 exp-004와 같음",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "chunk_unit": "###"
+}

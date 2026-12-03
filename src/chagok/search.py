@@ -18,8 +18,8 @@
     - 리랭커 bge-reranker-v2-m3, 3개 남김 (4개 비교 후 결정)
 
 평가 (__main__)
-    - eval/concepts.csv 개념 30개로 Recall@1·3·5·10, MRR (RRF 10개, 리랭크 후 3개)
-    - 평가셋을 만들 때의 노트 11개(EVAL_UNTIL까지)만으로 잰다. 노트가 늘어도 같은 조건으로 비교하려고
+    - eval/concepts.csv 개념 55개로 Recall@1·3·5·10, MRR (RRF 10개, 리랭크 후 3개)
+    - 평가셋을 고정할 때의 노트 16개(EVAL_UNTIL까지)만으로 잰다. 노트가 늘어도 같은 조건으로 비교하려고 (#44에서 11개 → 16개)
     - 정답 판정: 조각 id == 정답, 또는 정답이 "조각 id > ..."로 시작 (### 정답은 위 ## 조각이 맞힘)
     - HNSW 결과와 전부 비교(IndexFlatIP) 결과가 겹치는 비율
 """
@@ -46,7 +46,7 @@ RERANK_MODEL = "BAAI/bge-reranker-v2-m3"
 RERANK_KEEP = 3
 RERANK_MAX_LEN = 1024  # 검색어 + 조각 토큰 수 상한 (비교할 때 쓴 값)
 
-EVAL_UNTIL = "2026-11-09"  # 평가셋을 고정할 때 마지막 노트 날짜 (노트 11개)
+EVAL_UNTIL = "2026-12-03"  # 평가셋을 고정할 때 마지막 노트 날짜 (노트 16개)
 
 # BM25 기본값 (보통 쓰는 값)
 BM25_K1 = 1.5  # 같은 단어가 여러 번 나올 때 점수가 얼마나 더 오를지
@@ -221,7 +221,7 @@ if __name__ == "__main__":
 
     chunks, docs, index = load_store()
 
-    # 평가셋 노트 11개의 조각만 남기고, 그 조각들로 HNSW를 같은 설정으로 다시 만든다
+    # 평가셋 노트 16개의 조각만 남기고, 그 조각들로 HNSW를 같은 설정으로 다시 만든다
     keep = [i for i, ch in enumerate(chunks) if ch["date"] <= EVAL_UNTIL]
     vectors = index.reconstruct_n(0, index.ntotal)[keep]
     chunks, docs = [chunks[i] for i in keep], [docs[i] for i in keep]
