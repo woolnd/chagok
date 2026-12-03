@@ -561,3 +561,10 @@ README
 
 검색 평가 (평가셋 노트 11개, `###`)
 - RRF R@1 0.80·MRR 0.882, 리랭크 R@1 0.87·MRR 0.928, HNSW 겹침 1.00 → exp-004와 같음 (R@1 -0.10은 알고 받아들인 것: 패딩·가중치 초기화·learning rate·원핫 표현의 한계)
+
+메일 예약 (같은 이슈)
+- 12/3 GitHub 예약이 한국 새벽 2:46에 돌아 메일이 나감 (예약 7:30·8:30과 안 맞음, 정작 7:30·8:30 실행은 없음) → 예약만으로는 시각을 믿을 수 없음
+- 외부 cron: cron-job.org가 평일 7:30(Asia/Seoul)에 GitHub API `workflows/mail.yml/dispatches`를 POST. fine-grained 토큰(이 레포, Actions Read and write)
+  - TEST RUN(`test: true`): 204 No Content → 1초 뒤 `workflow_dispatch` 실행 → `[시험]` 메일 도착
+- GitHub 예약(schedule)은 뺌: cron-job.org가 정확해서 깨우는 곳을 하나로. (예비로 두고 "한국 7~10시만 보내기"를 넣는 안도 봤지만, 예약이 없으면 필요 없고 낮에 직접 보낼 때 막혀서 뺌) `sent_today`는 그대로
+- 보낸 내역 지움 (신경망 1줄) → 다음 평일 아침부터 신경망부터 다시
