@@ -28,9 +28,10 @@ from chagok.parse import parse_note
 
 ROOT = Path(__file__).parents[2]
 RAW = ROOT / "raw"
-STORE = ROOT / "store"
-# 청킹 단위별 저장 폴더 (실험용). 운영은 "##" = store/
-STORES = {"##": STORE, "긴것만": ROOT / "store-long", "###": ROOT / "store-h3"}
+# 청킹 단위별 저장 폴더
+STORES = {"##": ROOT / "store", "긴것만": ROOT / "store-long", "###": ROOT / "store-h3"}
+UNIT = "###"  # 운영 조각 단위: ### 소제목 (exp-004: 토큰 -48%, 정밀도 0.58 → 0.76, 승인율 유지)
+STORE = STORES[UNIT]
 
 # BM25에 남길 kiwi 품사
 #   남김: NNG 일반명사(기울기), NNP 고유명사, SL 영어(LSTM), SN 숫자(0),
@@ -44,7 +45,7 @@ HNSW_M = 16
 EF_SEARCH = 64
 
 
-def load_chunks(raw: Path, unit: str = "##") -> list[dict]:
+def load_chunks(raw: Path, unit: str = UNIT) -> list[dict]:
     """raw/의 노트를 전부 파싱·청킹해서 조각 목록으로 만든다. unit은 chunk.make_chunks 참고."""
     too_long = reranker_too_long() if unit == "긴것만" else None
     paths = sorted(raw.glob("*.md"))
@@ -117,7 +118,7 @@ def save_faiss(chunks: list[dict], path: Path) -> None:
     faiss.write_index(index, str(path))
 
 
-def ingest(unit: str = "##") -> None:
+def ingest(unit: str = UNIT) -> None:
     """raw/ 전체를 적재한다. 새 노트가 생기면 이것만 다시 돌린다. unit을 바꾸면 STORES[unit] 폴더에 따로."""
     store = STORES[unit]
     store.mkdir(exist_ok=True)
@@ -128,11 +129,11 @@ def ingest(unit: str = "##") -> None:
 
 
 if __name__ == "__main__":
-    # raw/ 전체를 적재하고 확인 (실행: uv run python -m chagok.store [긴것만|###])
-    #   단위를 주면 실험용 폴더(store-long/, store-h3/)에 따로. 안 주면 운영 store/
+    # raw/ 전체를 적재하고 확인 (실행: uv run python -m chagok.store [##|긴것만|###])
+    #   안 주면 운영 단위(UNIT = ###, store-h3/). 다른 단위는 실험용 폴더에 따로
     import sys
 
-    unit = sys.argv[1] if len(sys.argv) > 1 else "##"
+    unit = sys.argv[1] if len(sys.argv) > 1 else UNIT
     ingest(unit)
     STORE = STORES[unit]
 

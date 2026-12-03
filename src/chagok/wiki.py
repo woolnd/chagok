@@ -449,7 +449,7 @@ if __name__ == "__main__":
     import sys
     import tempfile
 
-    from chagok.search import load_store
+    from chagok.search import is_hit, load_store
 
     real_wiki, real_index = WIKI, INDEX
     WIKI = Path(tempfile.mkdtemp()) / "wiki"
@@ -517,7 +517,8 @@ if __name__ == "__main__":
         text = load_page(name)
         assert text.startswith(f"# {name}\n"), name
         sources = text.split("## 출처\n")[1].split("\n")
-        assert all(s[2:] in ids for s in sources if s), (name, sources)
+        # ## 때 만든 페이지의 출처(페이지 id)는 ### 조각의 위 단계라 is_hit으로
+        assert all(any(is_hit(i, [s[2:]]) for i in ids) for s in sources if s), (name, sources)
         related = (
             text.split("## 관련 개념\n")[1].split("\n## 출처")[0].strip().split("\n")
         )

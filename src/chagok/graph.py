@@ -52,6 +52,7 @@ from chagok.generate import Question, generate
 from chagok.ops import Meter, record_run, summary
 from chagok.retrieve import MAX_RETRIES as RETRIEVE_RETRIES
 from chagok.retrieve import judge
+from chagok.search import is_hit  # 조각 id 비교 (## ↔ ###)
 from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, note_of, wiki_page
 
 REJECT_REASONS = [
@@ -309,14 +310,15 @@ def related_questions(conn: psycopg.Connection, chunks: list[dict], limit: int =
       (예: 계단 함수와 시그모이드 함수가 둘 다 "5. 계단 함수와 시그모이드 함수 비교"를 봄)
     - 반려한 질문은 메일로 안 나가서 뺀다. 같은 묶음의 앞 문제도 save에서 이미 "대기"로 들어가 있어 피해진다
     """
-    ids = {ch["id"] for ch in chunks}  # 지금 만들 문제의 조각 id
+    ids = [ch["id"] for ch in chunks]  # 지금 만들 문제의 조각 id
     rows = conn.execute(
         "SELECT question, sources FROM questions WHERE status IN ('승인', '대기') ORDER BY id DESC"
     ).fetchall()
     found = []
     for question, sources in rows:
-        past_ids = {s for s in (sources or "").split("\n") if s}  # 지난 질문의 출처 조각 id
-        if ids & past_ids:  # 같은 조각이 하나라도 있으면
+        past_ids = [s for s in (sources or "").split("\n") if s]  # 지난 질문의 출처 조각 id
+        # 같은 조각이 하나라도 있으면. ## 때 만든 문제(페이지 id)와 ### 조각(그 아래 소제목)도 같은 것으로 봄
+        if any(is_hit(i, past_ids) for i in ids):
             found.append(question)
     return found[:limit]
 
