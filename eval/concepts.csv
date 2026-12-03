@@ -51,3 +51,6 @@ c49,Prefix Tuning,2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5.
 c50,LoRA,2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > LoRA,새 노트
 c51,ReAct,2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 6. 에이전트 > ReAct,새 노트
 c52,하이브리드 검색,2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 4. RAG 파이프라인 > (6) 검색,새 노트
+c53,KV 캐시,2026-11-17_attention.md#어텐션 > 19. 출력층과 추론 > KV 캐시,룩어헤드 마스크와 헷갈림
+c54,정규화,2026-10-15_neural_network.md#신경망 > 9. 전처리와 배치 > 전처리와 정규화;2026-10-26_word_representation.md#자연어와 단어의 분산 표현 > 4. 말뭉치와 전처리 > 정규화,두 노트. 뜻이 둘. 배치 정규화·계층 정규화와 헷갈림
+c55,계층 정규화,2026-11-17_attention.md#어텐션 > 17. 멀티헤드와 블록 부품 > Add & Norm (skip 연결 + 계층 정규화),배치 정규화와 헷갈림
