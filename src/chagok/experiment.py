@@ -13,7 +13,7 @@
 
 규칙 (기획서 "실험 방법")
     - 한 번에 하나만 바꾸고, 바꿀 때마다 보고서 표에 한 줄
-    - 같은 조건: 평가셋(eval/concepts.csv 개념 30개)·설정 파일 고정
+    - 같은 조건: 평가셋(eval/concepts.csv 개념 55개 = 쉬운 c01~c30 + 어려운 c31~c55)·설정 파일 고정
     - 랜덤 시드는 고정할 수 없음 (Haiku 5.5는 temperature를 바꿀 수 없음) → 기준선은 두 번 돌려 흔들림 폭을 본다
     - 보고서 양식: 실험 번호 | 바꾼 것 | 추정 승인율 | 달라진 다른 지표 | 문제당 비용 | 걸린 시간 | 결론
 """
@@ -83,7 +83,7 @@ def search_scores(concepts: list[dict], find) -> dict:
     """평가셋 개념마다 find(개념) → 조각 → 정답 조각이 몇 등인지 (search.first_hit_rank).
 
     출력: {"recall@1": ..., "recall@3": ..., "mrr": ...}
-    - 전체 노트로 잰다 (실제로 문제를 만들 때와 같은 조건). search.py의 평가(노트 11개 고정)와는 다른 숫자
+    - 전체 노트로 잰다 (실제로 문제를 만들 때와 같은 조건). search.py의 평가(노트 16개 고정)와는 다른 숫자
     """
     ranks = [first_hit_rank([ch["id"] for ch in find(c["concept"])], c["answers"].split(";")) for c in concepts]
     n = len(ranks)
@@ -267,6 +267,16 @@ if __name__ == "__main__":
     line = report_line(cfg, s)
     print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items()}, ensure_ascii=False))
     print(line)
+
+    # 7. 쉬운 개념(c01~c30, exp-004까지의 평가셋) / 어려운 개념(c31~, #44에서 추가) 나눠 보기
+    made = [r for r in results if r["result"] == "대기"]
+    for name, group in (("쉬운 c01~c30", concepts[:30]), ("어려운 c31~", concepts[30:])):
+        names = {c["concept"] for c in group}
+        mine = [g for r, g in zip(made, grades) if r["concept"] in names]
+        if group:
+            sr = search_scores(group, find)
+            print(f"{name}: 추정 승인율 {sum(g.decision == '승인' for g in mine)}/{len(mine)} · R@1 {sr['recall@1']:.2f} · MRR {sr['mrr']:.3f}")
+
     if limit is None:
         append_report(line)
         print(f"→ {REPORT.relative_to(ROOT)}에 추가")
