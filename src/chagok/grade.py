@@ -7,7 +7,7 @@
     approval_rate        여러 문제의 추정 승인율 (북극성 지표 추정)
 
 평가 (__main__)
-    load_labeled         내가 판정한 문제: 승인·반려 예시(eval/review_examples.md) + 주말 검토 기록(data/chagok.db)
+    load_labeled         내가 판정한 문제: 승인·반려 예시(eval/review_examples.md. 주말 검토는 이 파일로 옮김)
     agreement            채점 AI 판정과 내 판정이 맞는 비율
                          - 승인/반려 일치 (가장 중요: 승인율 추정이 맞는지)
                          - 반려라면 사유까지 일치
@@ -25,7 +25,7 @@ from pathlib import Path  # 예시 파일 경로
 from typing import Literal, get_args  # 판정 선택지
 
 import anthropic  # Claude API
-import psycopg  # Neon(Postgres) 연결 타입 (주말 검토 기록)
+import psycopg  # Neon(Postgres) 연결 타입 (같은 개념의 지난 질문)
 from pydantic import BaseModel  # 출력 형식 (판정)
 
 from chagok.generate import MAX_TOKENS, format_chunks
@@ -63,15 +63,13 @@ class Grade(BaseModel):
     reason: str  # 판정 이유 (Jev는 주지 않는 칸. 내 판정과 다를 때 원인 찾기용)
 
 
-def load_labeled(examples: Path, conn: psycopg.Connection) -> list[dict]:
+def load_labeled(examples: Path) -> list[dict]:
     """내가 판정한 문제를 모은다. 출력: [{"concept", "question", "answer", "points", "sources", "label"}, ...]
 
-    1. eval/review_examples.md (20개): "## rNN · 개념" 블록마다
+    eval/review_examples.md (51개): "## rNN · 개념" 블록마다
        - 질문, 모범 답안, 채점 포인트(" / "로 나눔), 출처("; "로 나눔. "5. 다층 퍼셉트론"처럼 # 없는 건 앞 출처의 "파일#제목"을 붙임)
        - label: 판정이 승인이면 "승인", 반려면 반려 사유를 DECISIONS로 옮김 (label_of)
-    2. data/chagok.db의 questions 표: status가 승인/반려인 것 (주말 검토 기록)
-       - points는 " / ", sources는 줄바꿈으로 이어 저장됨
-       - label: 승인이면 "승인", 반려면 reason (검토 때 REJECT_REASONS에서 고름)
+    - 주말 검토 기록(DB)은 읽지 않는다. 평가셋을 같은 묶음으로 고정하려고, 넣고 싶은 검토는 이 파일로 옮긴다
     """
 
     def get(block: str, name: str) -> str:
@@ -92,21 +90,6 @@ def load_labeled(examples: Path, conn: psycopg.Connection) -> list[dict]:
             "points": get(block, "채점 포인트").split(" / "),
             "sources": sources,
             "label": label_of(get(block, "판정"), get(block, "반려 사유"), get(block, "근거"), get(block, "명확함")),
-        })
-
-    # 2. 주말 검토 기록
-    rows = conn.execute(
-        "SELECT concept, question, answer, points, sources, status, reason FROM questions "
-        "WHERE status IN ('승인', '반려') ORDER BY id"
-    ).fetchall()
-    for concept, question, answer, points, sources, status, reason in rows:
-        items.append({
-            "concept": concept,
-            "question": question,
-            "answer": answer,
-            "points": points.split(" / "),
-            "sources": [src for src in (sources or "").split("\n") if src],
-            "label": label_of(status, reason or ""),
         })
 
     return items
@@ -236,7 +219,7 @@ if __name__ == "__main__":
     chunks, _, _ = load_store()
     conn = db.connect()
     db.setup(conn)
-    items = load_labeled(EXAMPLES, conn)
+    items = load_labeled(EXAMPLES)
     client = anthropic.Anthropic()
     grades = []
     for it in items:
@@ -246,7 +229,7 @@ if __name__ == "__main__":
 
     r = agreement(items, grades)
     n = len(items)
-    print(f"내가 판정한 문제 {n}개 (예시 + 주말 검토)")
+    print(f"내가 판정한 문제 {n}개 (eval/review_examples.md)")
     print(f"승인/반려 일치 {r['approve']:.2f}  사유까지 일치 {r['exact']:.2f}")
     print(f"내 승인율 {r['my_rate']:.2f}  추정 승인율 {r['ai_rate']:.2f}")
     right = [g.confidence for it, g in zip(items, grades) if it["label"] == g.decision]
