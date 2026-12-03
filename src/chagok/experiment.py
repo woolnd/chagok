@@ -31,7 +31,7 @@ from chagok.generate import Question
 from chagok.grade import grade
 from chagok.ops import PRICES, record_run
 from chagok.search import first_hit_rank
-from chagok.store import ROOT
+from chagok.store import ROOT, UNIT
 from chagok.wiki import wiki_page
 
 REPORT = ROOT / "reports" / "experiments.md"
@@ -48,7 +48,7 @@ DEFAULTS = {
     "rerank_keep": 3,
     "ef_search": 64,
     "wiki_on": True,
-    "chunk_unit": "##",  # 조각 단위: "##" / "긴것만" / "###" (store.STORES 폴더, 먼저 python -m chagok.store 단위)
+    "chunk_unit": UNIT,  # 조각 단위 (운영 값 = store.UNIT): "##" / "긴것만" / "###" (store.STORES 폴더, 먼저 python -m chagok.store 단위)
     "rerank_split": False,  # True면 리랭커 한도를 넘는 조각을 나눠 읽기 (search.rerank)
 }
 

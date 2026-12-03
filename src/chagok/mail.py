@@ -250,7 +250,7 @@ def self_test() -> None:
 
 
 if __name__ == "__main__":
-    # 평일 아침에 한 번 (GitHub Actions 예약 실행)
+    # 평일 아침에 한 번 (cron-job.org가 7:30에 GitHub Actions 버튼 실행을 부름)
     # 실행: uv run --env-file .env python -m chagok.mail          다음 문제 하나 보내기
     #       uv run --env-file .env python -m chagok.mail --test   예시 문제로 시험 발송 (DB는 건드리지 않음)
     import sys
@@ -277,7 +277,7 @@ if __name__ == "__main__":
 
     conn = db.connect()
     db.setup(conn)
-    if sent_today(conn):  # 예약을 두 번(7:30, 8:30) 걸어 둬서, 먼저 보낸 실행이 있으면 건너뜀
+    if sent_today(conn):  # 같은 날 두 번 불려도(버튼 실행을 또 누르는 등) 한 통만
         print(f"오늘({today()}) 이미 보냄. 건너뜀")
         sys.exit()
     q = next_question(conn)

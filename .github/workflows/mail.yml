@@ -2,11 +2,8 @@
 name: 평일 아침 메일
 
 on:
-  schedule:
-    # UTC 기준. 한국 시간 월~금 오전 7:30, 8:30 (= UTC 전날 22:30, 23:30, 일~목)
-    # GitHub 예약 실행은 늦거나 빠질 수 있어서 두 번. 먼저 보낸 실행이 있으면 두 번째는 건너뜀 (mail.sent_today)
-    - cron: "30 22 * * 0-4"
-    - cron: "30 23 * * 0-4"
+  # 평일 7:30(한국)에 cron-job.org가 GitHub API로 이 버튼 실행을 부른다 (inputs.test=false)
+  # GitHub 예약(schedule)은 몇 시간씩 밀리거나 빠져서 뺐다 (12/2 빠짐, 12/3 새벽 2:46에 돎)
   workflow_dispatch:          # GitHub 화면 Actions 탭에서 버튼으로 바로 돌리기
     inputs:
       test:

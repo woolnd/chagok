@@ -9,5 +9,6 @@
   "rerank_keep": 3,
   "ef_search": 64,
   "wiki_on": true,
-  "rerank_split": true
+  "rerank_split": true,
+  "chunk_unit": "##"
 }
