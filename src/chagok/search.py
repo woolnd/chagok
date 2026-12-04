@@ -18,7 +18,7 @@
     - 리랭커 bge-reranker-v2-m3, 3개 남김 (4개 비교 후 결정)
 
 평가 (__main__)
-    - eval/concepts.csv 개념 55개로 Recall@1·3·5·10, MRR (RRF 10개, 리랭크 후 3개)
+    - eval/concepts.csv 개념 50개로 Recall@1·3·5·10, MRR (RRF 10개, 리랭크 후 3개)
     - 평가셋을 고정할 때의 노트 16개(EVAL_UNTIL까지)만으로 잰다. 노트가 늘어도 같은 조건으로 비교하려고 (#44에서 11개 → 16개)
     - 정답 판정: 조각 id == 정답, 또는 정답이 "조각 id > ..."로 시작 (### 정답은 위 ## 조각이 맞힘)
     - HNSW 결과와 전부 비교(IndexFlatIP) 결과가 겹치는 비율

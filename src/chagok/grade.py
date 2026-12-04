@@ -1,7 +1,7 @@
-"""채점 AI: 내 주말 검토를 흉내 내 "승인할지, 반려라면 어떤 사유일지"를 추정한다.
+"""채점 AI: 내 주말 검토를 흉내 내 승인할지 반려할지 추정한다 (반려 이유는 글로).
 
 흐름
-    문제 (질문, 모범 답안, 채점 포인트) + 출처 노트 조각 + 같은 개념의 지난 질문
+    문제 (질문, 모범 답안, 채점 포인트) + 출처 노트 조각 + 같은 개념의 지난 질문 + 내 판정 예시 (pick_shots)
       │ grade            채점 AI → Grade (판정, 확신도, 이유)
       ▼
     approval_rate        여러 문제의 추정 승인율 (북극성 지표 추정)
@@ -9,15 +9,14 @@
 평가 (__main__)
     load_labeled         내가 판정한 문제: 승인·반려 예시(eval/review_examples.md. 주말 검토는 이 파일로 옮김)
     agreement            채점 AI 판정과 내 판정이 맞는 비율
-                         - 승인/반려 일치 (가장 중요: 승인율 추정이 맞는지)
-                         - 반려라면 사유까지 일치
+                         - 승인/반려 일치 (승인율 추정이 맞는지). 틀린 것은 내 사유와 AI 이유를 나란히
 
 규칙 (기획서 처음 값)
     - 채점 AI 후보는 Claude와 Jev. Claude로 시작하고, 내 판정 50건으로 더 잘 맞는 쪽을 쓴다
     - 채점 AI가 내 판단과 다르면 추정 승인율도 의미가 없다 → 일치율부터
     - 검사 AI(근거·명확함만)와 달리 난이도·중복까지 본다 (내가 실제로 반려하는 이유 전부)
     - 점수가 애매한 문제만 나에게 보낸다 → 확신도를 같이 받는다
-    - 평가하는 문제를 예시로 보여주지 않는다 (답을 보고 시험 보는 셈)
+    - 평가하는 문제를 예시로 보여주지 않는다 (답을 보고 시험 보는 셈) → 같은 개념의 예시는 빼고 보여 준다
 """
 
 import re  # 예시 파일에서 칸 꺼내기
@@ -32,27 +31,35 @@ from chagok.generate import MAX_TOKENS, format_chunks
 
 GRADE_MODEL = "claude-haiku-5-5"
 
-# 판정 선택지: 승인 + 반려 사유 (기획서 네 가지 + 내가 실제로 쓴 "너무 어려움", "답안이 장황함")
+# 채점 AI 판정: 승인 / 반려 둘만 (북극성은 승인율이라 이것만 맞으면 된다). 반려 이유는 고르지 않고 글로 쓴다 (#48)
 # Jev의 Choice 질문과 같은 모양 (선택지 하나 + 확신도)
-Decision = Literal["승인", "근거 없음", "애매함", "너무 쉬움", "너무 어려움", "답안이 장황함", "중복", "기타"]
-DECISIONS = list(get_args(Decision))
+Decision = Literal["승인", "반려"]
 
-# 채점 지시문 초안. 생성·검사 지시문과 따로 둔다
-GRADE_SYSTEM = """너는 복습 문제를 주말에 검토하는 사람을 대신해 판정하는 채점자다.
-이 사람은 학습 노트로 만든 서술형 문제를 보고, 고치지 않고 그대로 메일로 받아도 될 문제만 승인한다.
+# 내 반려 사유 = 판정 기준 이름 (평가셋 사유 칸 "난이도 — 수식 요구", 주말 검토 메뉴 graph.REJECT_REASONS)
+REASONS = ["분명함", "개념", "난이도", "근거", "맞춤", "중복", "기타"]
 
-판정은 아래 중 하나다. 가장 큰 문제 하나만 고른다.
-- 승인: 그대로 써도 된다
-- 근거 없음: 모범 답안에 노트에 없는 내용(배경 지식, 연도, 인물, 노트와 다른 주장)이 있다
-- 애매함: 질문만 읽고 무엇을 답해야 할지 분명하지 않다. 범위가 정해지지 않았거나("아는 대로"), 노트를 봐야 아는 지칭("모델 2")이 있다
-- 너무 쉬움: 정의 한 줄이나 값 하나를 그대로 묻는다. 이유·차이·과정을 설명하게 하지 않는다
-- 너무 어려움: 출근길에 머릿속으로 1분 안에 답하기 어렵다. 여러 단계의 계산이나 식 전개, 여러 개념을 한꺼번에 엮어야 답할 수 있다
-- 답안이 장황함: 모범 답안이 질문이 묻는 것보다 길거나, 같은 말을 되풀이하거나, 묻지 않은 내용까지 늘어놓아 간결하게 줄여야 한다
-- 중복: [같은 개념의 지난 질문] 중 하나와 사실상 같은 것을 묻는다
-- 기타: 위에 없는 이유
+# 판정 기준 (#48에서 확정). 평가셋 안내문(eval/review_examples.md 맨 위)과 같은 글
+CRITERIA = """질문
+- 분명함: 답할 내용이 분명한 질문 (반려: "아는 대로", "모델 2")
+- 개념: [개념]이나 그 구성 요소를 묻는 질문 (반려: 다른 개념, 쓰이는 분야만, 질문 속 정의)
+- 난이도: 말로 1분 안에 답할 수 있는 질문, 쉽고 어려움은 다양하게 (반려: 질문·답안의 수식, 값 하나, 세부 숫자, 너무 넓은 범위, 설명에 필요 없는 다른 개념 엮기)
+답안
+- 근거: 노트에 있는 내용만 쓴 답
+- 맞춤: 묻는 것에 딱 맞는 답 (반려: 빠진 이유, "뒤의" 같은 노트 순서 표현)"""
 
-확신도는 0~1. 판정이 분명하면 높게, 승인과 반려 사이에서 망설여지면 낮게 준다.
-이유는 한두 문장으로 쓴다."""
+# 채점 지시문: 기준 + 내 판정 예시. 생성·검사 지시문과 따로 둔다
+GRADE_SYSTEM = f"""너는 복습 문제를 주말에 검토하는 사람을 대신해 판정하는 채점자다.
+이 사람은 문제를 출근길에 메일로 받아 머릿속으로 1분 안에 답한다.
+아래 기준에 하나라도 걸리면 반려, 아니면 승인한다.
+
+{CRITERIA}
+
+[이 사람의 판정 예시]를 보고 같은 기준으로 판정한다.
+확신도는 0~1. 판정이 분명하면 높게, 망설여지면 낮게 준다. 이유는 한두 문장으로 쓴다."""
+
+# 판정 예시로 보여 줄 문제 (eval/review_examples.md id): 승인 셋 + 기준 이름마다 반려 하나 이상
+# 채점하는 문제와 같은 개념은 빼고 보여 준다 (pick_shots). 반려 전부(25개)를 넣으면 0.73으로 오히려 낮음 (승인한 문제까지 반려)
+SHOT_IDS = ["r01", "r27", "r41", "r02", "r09", "r49", "r03", "r38", "r12", "r05", "r46", "r43", "r34"]
 
 
 class Grade(BaseModel):
@@ -64,11 +71,11 @@ class Grade(BaseModel):
 
 
 def load_labeled(examples: Path) -> list[dict]:
-    """내가 판정한 문제를 모은다. 출력: [{"concept", "question", "answer", "points", "sources", "label"}, ...]
+    """내가 판정한 문제를 모은다. 출력: [{"concept", "question", "answer", "points", "sources", "label", "id", "note"}, ...]
 
-    eval/review_examples.md (51개): "## rNN · 개념" 블록마다
+    eval/review_examples.md (50개): "## rNN · 개념" 블록마다
        - 질문, 모범 답안, 채점 포인트(" / "로 나눔), 출처("; "로 나눔. "5. 다층 퍼셉트론"처럼 # 없는 건 앞 출처의 "파일#제목"을 붙임)
-       - label: 판정이 승인이면 "승인", 반려면 반려 사유를 DECISIONS로 옮김 (label_of)
+       - label: 판정이 승인이면 "승인", 반려면 반려 사유를 REASONS로 옮김 (label_of)
     - 주말 검토 기록(DB)은 읽지 않는다. 평가셋을 같은 묶음으로 고정하려고, 넣고 싶은 검토는 이 파일로 옮긴다
     """
 
@@ -90,28 +97,30 @@ def load_labeled(examples: Path) -> list[dict]:
             "points": get(block, "채점 포인트").split(" / "),
             "sources": sources,
             "label": label_of(get(block, "판정"), get(block, "반려 사유"), get(block, "근거"), get(block, "명확함")),
+            "id": block.partition(" · ")[0],
+            "note": get(block, "반려 사유"),  # 반려 사유 원문 (판정 예시에 그대로 보여 줌)
         })
 
     return items
 
 
 def label_of(verdict: str, reason: str, grounded: str = "", clear: str = "") -> str:
-    """내 판정 → DECISIONS 중 하나.
+    """내 판정 → "승인" 또는 REASONS 중 하나.
 
     - 판정이 "승인"이면 "승인"
-    - 반려 사유가 DECISIONS의 이름으로 시작하면 그것 (예: "너무 쉬움 — 난이도를 …" → "너무 쉬움")
-    - 아니면 예시의 근거·명확함 칸으로: 근거 탈락 → "근거 없음", 명확함 탈락 → "애매함"
+    - 반려 사유가 REASONS의 이름으로 시작하면 그것 (예: "난이도 — 수식 요구" → "난이도")
+    - 아니면 예시의 근거·명확함 칸으로: 근거 탈락 → "근거", 명확함 탈락 → "분명함"
     - 그래도 아니면 "기타" (예: "모범답안 수정 필요")
     """
     if verdict == "승인":
         return "승인"
-    for d in DECISIONS:
+    for d in REASONS:
         if reason.startswith(d):
             return d
     if grounded == "탈락":
-        return "근거 없음"
+        return "근거"
     if clear == "탈락":
-        return "애매함"
+        return "분명함"
     return "기타"
 
 
@@ -127,18 +136,33 @@ def previous_questions(
     return [r[0] for r in rows]
 
 
+def pick_shots(labeled: list[dict], concept: str) -> list[dict]:
+    """판정 예시: SHOT_IDS 중 채점하는 개념과 같은 개념은 뺀다 (평가하는 문제를 예시로 보여주지 않게)."""
+    return [it for it in labeled if it["id"] in SHOT_IDS and it["concept"] != concept]
+
+
+def format_shots(shots: list[dict]) -> str:
+    """판정 예시 → 지시문에 넣을 글. 노트 조각은 길어서 빼고 개념·질문·모범 답안·판정(반려면 내 사유)."""
+    return "\n\n".join(
+        f"개념: {s['concept']}\n질문: {s['question']}\n모범 답안: {s['answer']}\n"
+        f"판정: {'승인' if s['label'] == '승인' else '반려 (' + s['note'] + ')'}"
+        for s in shots
+    )
+
+
 def grade(
-    item: dict, chunks: list[dict], previous: list[str], client: anthropic.Anthropic
+    item: dict, chunks: list[dict], previous: list[str], client: anthropic.Anthropic, shots: list[dict]
 ) -> Grade:
     """문제 하나 → 채점 AI → Grade.
 
     - system=GRADE_SYSTEM
-    - user = [노트 조각] format_chunks(chunks) + [같은 개념의 지난 질문] (없으면 "없음")
-             + [문제] 개념·질문·모범 답안·채점 포인트
+    - user = [이 사람의 판정 예시] format_shots(shots) + [노트 조각] format_chunks(chunks)
+             + [같은 개념의 지난 질문] (없으면 "없음") + [문제] 개념·질문·모범 답안·채점 포인트
     - output_format=Grade, stop_reason 확인 (generate와 같음)
     - ponytail: Jev와 비교할 때는 이 함수와 같은 모양(Grade를 돌려줌)의 grade_jev를 하나 더 만든다
     """
     user = (
+        f"[이 사람의 판정 예시]\n{format_shots(shots)}\n\n"
         f"[노트 조각]\n{format_chunks(chunks)}\n\n"
         f"[같은 개념의 지난 질문]\n{chr(10).join(f'- {q}' for q in previous) or '없음'}\n\n"
         f"[문제]\n"
@@ -169,27 +193,21 @@ def agreement(items: list[dict], grades: list[Grade]) -> dict:
 
     출력: {
         "approve": 승인/반려가 맞은 비율,
-        "exact": 판정(사유까지)이 맞은 비율,
         "my_rate": 내 승인율, "ai_rate": 추정 승인율,
-        "misses": [(개념, 내 판정, AI 판정, 확신도, 이유), ...],
+        "misses": [(개념, 내 판정(반려면 사유), AI 판정, 확신도, AI 이유), ...] 승인/반려가 다른 것만,
     }
     """
     pairs = list(zip(items, grades))
     n = len(pairs)
 
-    approve = (
-        sum((it["label"] == "승인") == (g.decision == "승인") for it, g in pairs) / n
-    )
-    exact = sum(it["label"] == g.decision for it, g in pairs) / n
     misses = [
         (it["concept"], it["label"], g.decision, g.confidence, g.reason)
         for it, g in pairs
-        if it["label"] != g.decision
+        if (it["label"] == "승인") != (g.decision == "승인")
     ]
 
     return {
-        "approve": approve,
-        "exact": exact,
+        "approve": 1 - len(misses) / n,
         "my_rate": sum(it["label"] == "승인" for it, _ in pairs) / n,
         "ai_rate": approval_rate(grades),
         "misses": misses,
@@ -204,16 +222,18 @@ if __name__ == "__main__":
 
     # 1. API 없이: label_of 규칙, approval_rate, agreement 계산
     assert label_of("승인", "") == "승인"
-    assert label_of("반려", "너무 쉬움 — 난이도를 …", "통과", "통과") == "너무 쉬움"
-    assert label_of("반려", "1969년 … 필요없음", "탈락", "통과") == "근거 없음"
-    assert label_of("반려", "모델 2 …", "통과", "탈락") == "애매함"
-    assert label_of("반려", "너무 어려움", "통과", "통과") == "너무 어려움"
-    assert label_of("반려", "답안이 장황함 — 간결하게 …", "통과", "통과") == "답안이 장황함"
+    assert label_of("반려", "난이도 — 수식 요구", "통과", "통과") == "난이도"
+    assert label_of("반려", "근거 — 노트에 없는 배경 지식", "탈락", "통과") == "근거"
+    assert label_of("반려", "1969년 … 필요없음", "탈락", "통과") == "근거"  # 사유가 형식에 안 맞으면 근거 탈락 → 근거
+    assert label_of("반려", "모델 2 …", "통과", "탈락") == "분명함"  # 명확함 탈락 → 분명함
     assert label_of("반려", "모번답안 수정 필요", "통과", "통과") == "기타"
-    fake = [Grade(decision=d, confidence=0.8, reason="") for d in ["승인", "근거 없음", "애매함", "너무 쉬움"]]
-    labels = [{"concept": c, "label": l} for c, l in zip("abcd", ["승인", "근거 없음", "근거 없음", "승인"])]
+    fake = [Grade(decision=d, confidence=0.8, reason="") for d in ["승인", "반려", "반려", "반려"]]
+    labels = [{"concept": c, "label": l} for c, l in zip("abcd", ["승인", "근거 없음", "수식", "승인"])]
     r = agreement(labels, fake)
-    assert (r["approve"], r["exact"], r["my_rate"], r["ai_rate"]) == (0.75, 0.5, 0.5, 0.25), r
+    assert (r["approve"], r["my_rate"], r["ai_rate"]) == (0.75, 0.5, 0.25), r
+    shot_pool = [{"id": "r01", "concept": "퍼셉트론", "label": "승인"}, {"id": "r02", "concept": "XOR 게이트", "label": "근거 없음"},
+                 {"id": "r99", "concept": "x", "label": "승인"}, {"id": "r98", "concept": "퍼셉트론", "label": "수식"}]
+    assert [s["id"] for s in pick_shots(shot_pool, "퍼셉트론")] == ["r02"]  # 같은 개념·SHOT_IDS 밖은 빠짐
 
     # 2. 내가 판정한 문제를 채점 AI에 돌린다
     chunks, _, _ = load_store()
@@ -225,15 +245,16 @@ if __name__ == "__main__":
     for it in items:
         found = [ch for ch in chunks if is_hit(ch["id"], it["sources"])]
         assert found, (it["concept"], it["sources"])
-        grades.append(grade(it, found, previous_questions(conn, it["concept"], it["question"]), client))
+        shots = pick_shots(items, it["concept"])
+        grades.append(grade(it, found, previous_questions(conn, it["concept"], it["question"]), client, shots))
 
     r = agreement(items, grades)
     n = len(items)
     print(f"내가 판정한 문제 {n}개 (eval/review_examples.md)")
-    print(f"승인/반려 일치 {r['approve']:.2f}  사유까지 일치 {r['exact']:.2f}")
+    print(f"승인/반려 일치 {r['approve']:.2f} (판정 예시 {len(SHOT_IDS)}개, 같은 개념은 빼고)")
     print(f"내 승인율 {r['my_rate']:.2f}  추정 승인율 {r['ai_rate']:.2f}")
-    right = [g.confidence for it, g in zip(items, grades) if it["label"] == g.decision]
-    wrong = [g.confidence for it, g in zip(items, grades) if it["label"] != g.decision]
+    right = [g.confidence for it, g in zip(items, grades) if (it["label"] == "승인") == (g.decision == "승인")]
+    wrong = [g.confidence for it, g in zip(items, grades) if (it["label"] == "승인") != (g.decision == "승인")]
     if right and wrong:
         print(f"확신도 평균: 맞힌 것 {sum(right) / len(right):.2f}, 틀린 것 {sum(wrong) / len(wrong):.2f}")
     for concept, mine, ai, conf, reason in r["misses"]:
