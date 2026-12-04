@@ -50,11 +50,11 @@ flowchart TB
 
 ## LLM Wiki
 
-노트에서 개념 304개를 뽑아 개념 하나당 페이지 하나로 정리했다. 문제 낼 개념 고르기, 문제에서 꼭 물어야 할 것(핵심 포인트)에 쓴다.
+노트에서 개념 335개를 뽑아 개념 하나당 페이지 하나로 정리했다. 문제 낼 개념 고르기, 문제에서 꼭 물어야 할 것(핵심 포인트)에 쓴다.
 
 개념 페이지는 `[[관련 개념]]`으로 서로 이어진다. **[🕸 위키 그래프 열기](https://woolnd.github.io/chagok/graph.html)**: 확대·이동하고, 개념에 올리면 연결된 개념만, 누르면 개념 페이지.
 
-<a href="https://woolnd.github.io/chagok/graph.html"><img src="docs/images/wiki-graph.png" alt="위키 그래프: 개념 304개, 노트마다 색" width="100%"></a>
+<a href="https://woolnd.github.io/chagok/graph.html"><img src="docs/images/wiki-graph.png" alt="위키 그래프: 개념 335개, 노트마다 색" width="100%"></a>
 
 예를 들어 어텐션에서 LLM까지:
 
