@@ -18,6 +18,7 @@
 흐름 (쓰기: 문제 만들 때)
     pick_concept         목차에서 오래 나오지 않은 개념 하나 (한 번도 안 나온 것부터)
     wiki_page            개념 페이지 글 (WIKI_ON이 False면 빈 글) → generate의 page
+    source_chunks        질문 후보 조각: 출처 조각 + 같은 노트 앞뒤 하나씩 (WIKI_ON이 False면 [] → 검색으로, #52)
                          검색 보강(전체 그림) + 채점 기준(핵심 포인트, 꼭 물어야 할 것)
     mark_asked           문제를 냈으면 목차의 날짜를 오늘로
     mark_skipped         검색 루프가 "개념 아님"으로 보면 목차에 "x" → 다시 고르지 않음 (주말 검토에서 지우면 되살아남)
@@ -309,6 +310,20 @@ def wiki_page(name: str) -> str:
     return load_page(name)
 
 
+def source_chunks(name: str, chunks: list[dict]) -> list[dict]:
+    """질문 후보 조각: 위키 출처 조각 + 같은 노트의 앞뒤 조각 하나씩 (노트 순서 그대로). 판단 AI가 이걸로 질문 묶음을 정한다.
+
+    - 출처가 ## 절이면 그 아래 ### 조각 전부 (is_hit)
+    - 위키를 껐거나(WIKI_ON) 페이지가 없으면 [] → 부른 쪽이 검색(상위 3개)으로
+    """
+    if not WIKI_ON or not page_path(name).exists():
+        return []
+    src = page_sources(name)
+    core = {n for n, c in enumerate(chunks) if is_hit(c["id"], src)}
+    near = {m for n in core for m in (n - 1, n + 1) if 0 <= m < len(chunks) and chunks[m]["file"] == chunks[n]["file"]}
+    return [chunks[n] for n in sorted(core | near)]
+
+
 def load_page(name: str) -> str:
     """개념 페이지 md를 그대로 읽는다. 검색 보강·채점 기준에 글 그대로 넘긴다."""
     return page_path(name).read_text(encoding="utf-8")
@@ -530,6 +545,13 @@ if __name__ == "__main__":
     assert fill_sources("RAG", found, fake_fill) == ["a.md#A > 3. RAG > RAG의 개념", "a.md#A > 4. 파이프라인 > (6) 검색"]
     assert page_sources("RAG") == ["b.md#B > 7. 왜 GPT인가", "a.md#A > 3. RAG > RAG의 개념", "a.md#A > 4. 파이프라인 > (6) 검색"]
     assert "## 정의\nd" in load_page("RAG") and fill_sources("RAG", found, fake_fill) == []  # 두 번 돌려도 그대로
+
+    # 질문 후보: 출처 조각(## 출처면 그 아래 ###) + 같은 노트 앞뒤 하나씩, 다른 노트는 안 넘어감
+    notes = [("a.md", "a.md#A > 2. 앞"), ("a.md", "a.md#A > 3. RAG > RAG의 개념"), ("a.md", "a.md#A > 3. RAG > RAG의 장점"),
+             ("a.md", "a.md#A > 4. 파이프라인 > (6) 검색"), ("a.md", "a.md#A > 5. 뒤"), ("a.md", "a.md#A > 6. 먼 뒤"),
+             ("b.md", "b.md#B > 6. 앞"), ("b.md", "b.md#B > 7. 왜 GPT인가 > RAG 언급"), ("c.md", "c.md#C > 1. 다른 노트")]
+    pool = [c["id"] for c in source_chunks("RAG", [{"file": f, "id": i} for f, i in notes])]
+    assert pool == [i for _, i in notes if i not in ("a.md#A > 6. 먼 뒤", "c.md#C > 1. 다른 노트")], pool
     WIKI, INDEX = real_wiki, real_index
 
     # 정리 적용 (AI 응답을 가짜로): 합치기, 없는 대상이면 무시, 순환은 그대로

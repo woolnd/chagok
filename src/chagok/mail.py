@@ -2,7 +2,7 @@
 
 흐름 (평일 아침 한 번)
     Neon questions 표
-      │ next_question   승인 + 아직 안 보낸 문제 중 가장 오래된 것 하나 (없으면 끝)
+      │ next_question   승인 + 아직 안 보낸 문제 중 랜덤으로 하나 (없으면 끝)
       │ format_mail     제목, 본문 HTML (TEMPLATE: 질문 → 여백 → 모범 답안·채점 포인트·출처)
       │ send            Resend API로 보내기 (받는 사람은 목록)
       │ mark_sent       보낸 날 기록 → 다음 날엔 다음 문제
@@ -128,7 +128,8 @@ TEMPLATE = """<!doctype html>
 
 
 def next_question(conn: psycopg.Connection) -> dict | None:
-    """status "승인"이고 sent가 비어 있는 문제 중 가장 오래된 것(검토한 날 → id 순) 하나. 없으면 None.
+    """status "승인"이고 sent가 비어 있는 문제 중 랜덤으로 하나. 없으면 None.
+    (개념 하나에 질문이 여러 개라, 순서대로 보내면 같은 개념이 연달아 나감 → 랜덤, #52)
 
     출력: {"qid", "concept", "question", "answer", "points"(리스트), "sources"(리스트)}
       - points는 " / ", sources는 줄바꿈으로 이어 저장돼 있음 → 다시 리스트로
@@ -136,7 +137,7 @@ def next_question(conn: psycopg.Connection) -> dict | None:
     row = conn.execute(
         "SELECT id, concept, question, answer, points, sources FROM questions "
         "WHERE status = '승인' AND sent IS NULL "
-        "ORDER BY reviewed, id LIMIT 1"
+        "ORDER BY random() LIMIT 1"
     ).fetchone()
     if row is None:
         return None
@@ -226,7 +227,7 @@ def mark_sent(conn: psycopg.Connection, qid: int) -> None:
 
 
 def self_test() -> None:
-    """시험용 브랜치로 next_question 순서·mark_sent·format_mail 모양 확인."""
+    """시험용 브랜치로 next_question(랜덤, 대기는 안 나옴)·mark_sent·format_mail 모양 확인."""
     db.reset()
     conn = db.connect(test=True)
     db.setup(conn)
@@ -237,14 +238,14 @@ def self_test() -> None:
             (concept, "x < y?", "첫 줄\n둘째 줄", "p1 / p2", status, reviewed, "n.md#노트 > 1. 소제목"),
         )
     q = next_question(conn)
-    assert q["concept"] == "C" and q["points"] == ["p1", "p2"]  # 먼저 승인한 것부터
+    assert q["concept"] in ("A", "C") and q["points"] == ["p1", "p2"]  # 승인한 것 중 랜덤 (대기 B는 안 나옴)
     subject, body = format_mail(q)
-    assert subject == "[차곡] 오늘의 복습 · C"
+    assert subject == f"[차곡] 오늘의 복습 · {q['concept']}"
     assert "x &lt; y?" in body and "첫 줄<br>둘째 줄" in body and "1. 소제목 (n.md)" in body and ">노트</span>" in body
     assert not sent_today(conn)
     mark_sent(conn, q["qid"])
     assert sent_today(conn)  # 두 번째 예약 실행은 건너뜀
-    assert next_question(conn)["concept"] == "A"  # 보낸 건 다시 안 나옴
+    assert next_question(conn)["concept"] == {"A": "C", "C": "A"}[q["concept"]]  # 보낸 건 다시 안 나옴
     conn.close()
     db.reset()
 

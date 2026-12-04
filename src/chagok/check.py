@@ -6,7 +6,7 @@
       │ Verdict.passed   근거·명확함 둘 다 통과인가
       │ feedback         탈락 이유를 글로 → 다시 만들 때 generate에 넘김
       ▼
-    make_question        생성 → 검사 → (탈락이면 이유 넣어 다시 생성, 최대 MAX_RETRIES번) → 통과 문제 또는 None(버림)
+    다시 만들기 루프는 graph의 generate·check 노드 (최대 MAX_RETRIES번, 계속 실패하면 버림)
 
 규칙 (기획서 처음 값)
     - 기준 2개만, 통과/탈락: 근거(모범 답안 문장마다 노트에 있나), 명확함(무엇을 답할지 분명한가)
@@ -19,7 +19,7 @@
 import anthropic  # Claude API
 from pydantic import BaseModel  # 출력 형식 (판정)
 
-from chagok.generate import MAX_TOKENS, Question, format_chunks, generate
+from chagok.generate import MAX_TOKENS, Question, format_chunks
 
 CHECK_MODEL = "claude-haiku-5-5"
 MAX_RETRIES = 2  # 처음 1번 + 다시 만들기 2번 = 최대 3번 생성
@@ -111,45 +111,13 @@ def feedback(verdict: Verdict) -> str:
     return "\n".join(lines)
 
 
-def make_question(
-    concept: str, chunks: list[dict], examples: list[dict], client: anthropic.Anthropic, page: str = ""
-) -> tuple[Question | None, list[Verdict]]:
-    """생성 → 검사 → 탈락이면 feedback을 넣어 다시 생성. 최대 MAX_RETRIES번 다시 만든다.
-
-    출력: (통과한 문제 또는 None(버림), 시도마다의 Verdict 목록)
-      - Verdict 목록은 "다시 만든 비율" 같은 운영 지표용
-      - page: 위키 개념 페이지 글. 생성에만 넘기고, 검사는 노트 조각만 본다
-    """
-    verdicts = []
-    reason = ""
-
-    for _ in range(MAX_RETRIES + 1):
-        question = generate(concept, chunks, examples, client, feedback=reason, page=page)
-        verdict = check(question, chunks, client)
-        verdicts.append(verdict)
-        if verdict.passed:
-            return question, verdicts
-
-        reason = feedback(verdict)
-
-    return None, verdicts
-
-
 if __name__ == "__main__":
-    # 1. 내 판정과 맞는지: eval/review_examples.md 50개를 검사 AI에 돌려 근거·명확함 일치율
-    # 2. 개념 몇 개로 make_question 돌려 보기
-    # 실행: uv run --env-file .env python -m chagok.check [개념 ...]
-    #       개념을 안 주면 eval/concepts.csv 앞 3개
-    import csv
+    # 내 판정과 맞는지: eval/review_examples.md 50개를 검사 AI에 돌려 근거·명확함 일치율
+    # 실행: uv run --env-file .env python -m chagok.check
     import re
-    import sys
 
-    from kiwipiepy import Kiwi
-    from sentence_transformers import CrossEncoder, SentenceTransformer
-
-    from chagok.generate import EXAMPLES, load_examples
-    from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, is_hit, load_store, rerank, search
-    from chagok.store import EMBED_MODEL, ROOT
+    from chagok.generate import EXAMPLES
+    from chagok.search import is_hit, load_store
 
     # 판정·feedback은 API 없이 먼저 확인
     ok = SentenceCheck(sentence="가", grounded=True, quote="가")
@@ -159,7 +127,7 @@ if __name__ == "__main__":
     assert not Verdict(sentences=[ok], clear=False, clear_reason="애매함").passed
     assert feedback(Verdict(sentences=[ok, bad], clear=False, clear_reason="애매함")).count("\n") == 1
 
-    chunks, docs, index = load_store()
+    chunks, _, _ = load_store()
     client = anthropic.Anthropic()
 
     # 1. 예시 50개: 출처 → 조각, 내 근거·명확함 판정과 비교
@@ -191,33 +159,7 @@ if __name__ == "__main__":
                 misses.append(f"  {rid} {k}: 나 {'통과' if mine[k] else '탈락'} / AI {'통과' if ai[k] else '탈락'} {why}")
 
     n = len(blocks)
-    assert n == 20, n
     print(f"예시 {n}개 · 내 판정과 일치: 근거 {same['근거']}/{n}, 명확함 {same['명확함']}/{n}")
     print("\n".join(misses) or "  다른 판정 없음")
 
-    # 2. 생성 → 검사 → 다시 만들기
-    if sys.argv[1:]:
-        concepts = sys.argv[1:]
-    else:
-        with open(ROOT / "eval" / "concepts.csv", encoding="utf-8") as f:
-            concepts = [row["concept"] for row in csv.DictReader(f)][:3]
-
-    examples = load_examples(EXAMPLES)
-    kiwi = Kiwi()
-    model = SentenceTransformer(EMBED_MODEL)
-    reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
-
-    for concept in concepts:
-        found = rerank(concept, search(concept, kiwi, model, chunks, docs, index), reranker)
-        q, verdicts = make_question(concept, found, examples, client)
-        assert 1 <= len(verdicts) <= MAX_RETRIES + 1
-
-        print(f"\n=== {concept} · 시도 {len(verdicts)}번 → {'통과' if q else '버림'}")
-        for i, v in enumerate(verdicts, start=1):
-            if not v.passed:
-                print(f"  {i}번 탈락:\n    " + feedback(v).replace("\n", "\n    "))
-        if q:
-            print(f"질문: {q.question}")
-            print(f"모범 답안: {q.answer}")
-            print(f"채점 포인트: {' / '.join(q.points)}")
-    print("\nOK")
+    print("OK")

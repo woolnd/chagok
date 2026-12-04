@@ -1,0 +1,12 @@
+{
+  "name": "exp-007",
+  "changed": "개념당 질문 여러 개 (#52: 위키 출처 조각 + 앞뒤 → 질문 묶음, 최대 2개)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}
