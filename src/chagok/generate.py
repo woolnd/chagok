@@ -164,48 +164,10 @@ def generate(
 
 
 if __name__ == "__main__":
-    # 개념 몇 개로 문제를 만들어 본다
-    # 실행: uv run --env-file .env python -m chagok.generate [개념 ...]
-    #       개념을 안 주면 eval/concepts.csv 앞 3개
-    import csv
-    import sys
-
-    from kiwipiepy import Kiwi
-    from sentence_transformers import CrossEncoder, SentenceTransformer
-
-    from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, load_store, rerank, search
-    from chagok.store import EMBED_MODEL
-
-    # 1. 예시: 승인 12개, 같은 개념은 빠지고 채점 포인트는 " / "로 이어짐
+    # 예시 꺼내기 확인 (API 없이). 문제 만들기는 graph·experiment(--limit)로
     examples = load_examples(EXAMPLES)
-    assert len(examples) == 12, len(examples)
     text = format_examples(examples, "퍼셉트론")
-    assert "· 퍼셉트론\n" not in text and text.startswith("예시 1 · ")
-    assert text.count("예시 ") == 11 and "['" not in text
-
-    if sys.argv[1:]:
-        concepts = sys.argv[1:]
-    else:
-        with open(ROOT / "eval" / "concepts.csv", encoding="utf-8") as f:
-            concepts = [row["concept"] for row in csv.DictReader(f)][:3]
-
-    # 2. 검색 → 리랭크로 조각 3개 → 3. 생성
-    chunks, docs, index = load_store()
-    kiwi = Kiwi()
-    model = SentenceTransformer(EMBED_MODEL)
-    reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
-    client = anthropic.Anthropic()
-
-    for concept in concepts:
-        found = rerank(
-            concept, search(concept, kiwi, model, chunks, docs, index), reranker
-        )
-        q = generate(concept, found, examples, client)
-        assert q.question and q.answer and q.points and all(q.points), q
-
-        print(f"\n=== {concept}")
-        print("조각: " + " | ".join(ch["id"] for ch in found))
-        print(f"질문: {q.question}")
-        print(f"모범 답안: {q.answer}")
-        print(f"채점 포인트: {' / '.join(q.points)}")
-    print("\nOK")
+    assert "· 퍼셉트론\n" not in text and text.startswith("예시 1 · ")  # 같은 개념은 빠짐
+    assert text.count("예시 ") == len(examples) - 1 and "['" not in text  # 채점 포인트는 " / "로 이어짐
+    print(f"승인 예시 {len(examples)}개")
+    print("OK")

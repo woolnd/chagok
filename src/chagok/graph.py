@@ -1,12 +1,13 @@
 """전체 흐름 (LangGraph): 개념 하나로 검색 → 검색 루프 → 생성 → 근거 루프 → 내 검토에서 멈춤.
 
-흐름 (개념 하나 = thread 하나)
+흐름 (질문 하나 = thread 하나. 개념 하나에서 질문 묶음마다 질문 하나, 최대 5개, #52)
     START
+      ├─ 처음 ──────────────▶ search
+      └─ 같은 개념 다음 묶음 ▶ generate (후보·판단은 첫 실행 것을 그대로)
+    search        처음엔 위키 출처 조각 + 앞뒤 (wiki.source_chunks), 위키를 껐거나 다시 찾을 땐 find(검색어) → 조각 3개
       ▼
-    search        find(검색어) → 조각 3개
-      ▼
-    judge         검색 루프 판단 (retrieve.judge)
-      ├─ 충분 ──────────────▶ generate
+    judge         검색 루프 판단 (retrieve.judge) → 질문 묶음 (groups)
+      ├─ 충분 ──────────────▶ generate (groups[focus] 조각만으로)
       ├─ 부족, 시도 남음 ───▶ search (검색어 = 새 검색어)
       ├─ 부족, 시도 끝 ─────▶ END   (노트 부족)
       └─ 개념 아님 ─────────▶ END   (목차에 x)
@@ -23,7 +24,8 @@
     END
 
 밖에서 부르는 함수 (나중에 FastAPI가 그대로 부를 수 있게 셋으로 나눔)
-    generate_batch(count)   이번 주 문제 만들기: 개념 count개를 골라 각각 그래프를 돌림 → review에서 멈춤
+    generate_batch(count)   이번 주 문제 만들기: 문제 count개가 될 때까지 개념을 골라 ask로 돌림 → review에서 멈춤
+    ask(concept)            개념 하나: 첫 실행이 질문 묶음을 정하고, 나머지 묶음마다 다시 돌림
     pending()               검토 대기 문제 목록 (DB)
     review(qid, ok, reason) 멈춘 그래프를 승인/반려로 이어감
 
@@ -31,7 +33,8 @@
     - 순서가 고정된 흐름, 검사는 검색 뒤와 생성 뒤 두 곳에만
     - 검색 루프·근거 루프 모두 다시 하기 최대 2번
     - 내 검토는 흐름이 멈추고 승인을 기다리는 곳 = 승인율이 측정되는 곳
-    - 주말에 한 주 치를 만들고 바로 검토, 평일엔 승인된 문제를 메일로 (mail.py)
+    - 주말에 한 주 치를 만들고 바로 검토, 평일엔 승인된 문제를 랜덤으로 메일 (mail.py)
+    - 주말 검토는 정한 개수만. 넘치게 만든 질문은 "대기"로 남아 다음 주에
     - 멈춘 흐름과 문제 표는 Neon(Postgres) 하나에 (db.py). 주말 검토(맥)와 평일 메일(GitHub Actions)이 같은 DB를 봄
 """
 
@@ -72,7 +75,8 @@ class State(TypedDict, total=False):
     search_tries: int  # 검색 다시 한 횟수
     generate_tries: int  # 생성 다시 한 횟수
     result: str  # 끝난 이유: 대기 / 승인 / 반려 / 노트 부족 / 개념 아님 / 버림
-    sources: list[str]  # 출처 조각 id (검색 판단에서 관련 있다고 본 것, 메일에 씀)
+    groups: list[list[str]]  # 질문 묶음 (judge_가 채움): 묶음마다 조각 id 1~3개. 질문 하나 = 묶음 하나
+    focus: int  # 이번 실행의 묶음 번호 (groups[focus], 없으면 0). 그 조각들이 근거이자 출처 (DB에 저장, 메일에 씀)
     thread: str  # 그래프 thread_id = "개념#날짜" (같은 개념이 다른 주에 다시 나와도 섞이지 않게)
     qid: int  # DB 문제 번호 (save 뒤)
     review: dict  # 내 검토 결과 {"ok": bool, "reason": str}
@@ -87,22 +91,25 @@ def build_graph(
     client: anthropic.Anthropic,
     conn: psycopg.Connection,
     test: bool = False,
+    candidates: Callable[[str], list[dict]] = lambda concept: [],
 ):
     """노드를 만들고 이어서 compile한다. 노드는 이 함수 안에서 정의해 find·client·conn을 쓴다.
 
     - checkpointer=db.checkpointer(test): 멈춘 흐름이 Neon에 남아 다음 실행(다른 날, 다른 컴퓨터)에서 이어감
+    - candidates(개념): 질문 후보 조각 (wiki.source_chunks). 비면 find(개념)으로 검색
     - conn: 앱 연결 (db.connect). test=True면 LangGraph 저장소도 시험용 브랜치
     - 노드 함수는 State를 받아 바꿀 칸만 dict로 돌려준다
 
     노드 (각각 짧게)
-        search(s)    {"chunks": find(s["query"])}
-        judge_(s)    retrieve.judge → 개념 아님이면 mark_skipped, result 정하기, 다시 찾을 땐 query·search_tries
-        generate_(s) generate(..., feedback=s.get("feedback", ""), page=s["page"]).model_dump()
-        check_(s)    check → 탈락이면 feedback·generate_tries, 시도 끝이면 result "버림"
-        save(s)      DB에 status "대기"로 넣고 {"qid": ..., "result": "대기"}
+        search(s)    처음: candidates(개념) (비면 find), 다시 찾을 땐 find(s["query"])
+        judge_(s)    retrieve.judge → 개념 아님이면 mark_skipped, result 정하기, 충분하면 groups, 다시 찾을 땐 query·search_tries
+        generate_(s) generate(focus_chunks(s), ..., feedback=s.get("feedback", ""), page=s["page"]).model_dump()
+        check_(s)    check(focus_chunks(s)) → 탈락이면 feedback·generate_tries, 시도 끝이면 result "버림"
+        save(s)      DB에 status "대기"로 넣고 {"qid": ..., "result": "대기"}. 출처 = 묶음 조각
         review_(s)   decision = interrupt({...문제...}) → DB 갱신, 승인이면 mark_asked(concept, 오늘)
 
     조건 간선
+        START 다음: route_start(s) → "search" / "generate" (같은 개념 다음 묶음)
         judge 다음: route_judge(s)  → "generate" / "search" / END
         check 다음: route_check(s)  → "save" / "generate" / END
 
@@ -111,7 +118,8 @@ def build_graph(
     """
 
     def search(s: State) -> dict:
-        return {"chunks": find(s["query"])}
+        pool = [] if s.get("search_tries") else candidates(s["concept"])  # 다시 찾을 땐 검색어로
+        return {"chunks": pool or find(s["query"])}
 
     def judge_(s: State) -> dict:
         """검색 루프 판단. 끝낼 일이면 result를 채운다 (route_judge가 END로)."""
@@ -121,10 +129,7 @@ def build_graph(
             mark_skipped(s["concept"])
             return {**first, "enough": False, "result": "개념 아님"}
         if j.enough:
-            # 출처: 검색 판단에서 관련 있다고 본 조각만 (없으면 찾은 조각 전부)
-            relevant = {c.id for c in j.chunks if c.relevant}
-            ids = [ch["id"] for ch in s["chunks"]]
-            return {**first, "enough": True, "sources": [i for i in ids if i in relevant] or ids}
+            return {**first, "enough": True, "groups": j.groups}
         tries = s.get("search_tries", 0)
         if tries >= RETRIEVE_RETRIES:
             return {**first, "enough": False, "result": "노트 부족"}
@@ -139,18 +144,18 @@ def build_graph(
     def generate_(s: State) -> dict:
         q = generate(
             s["concept"],
-            s["chunks"],
+            focus_chunks(s),
             examples,
             client,
             feedback=s.get("feedback", ""),
             page=s.get("page", ""),
-            avoid=related_questions(conn, s["chunks"]),
+            avoid=related_questions(conn, focus_chunks(s)),
         )
         return {"question": q.model_dump()}
 
     def check_(s: State) -> dict:
         """근거 루프 검사. 탈락이면 이유를 남겨 다시 생성, 시도가 끝났으면 버림."""
-        v = check(Question(**s["question"]), s["chunks"], client)
+        v = check(Question(**s["question"]), focus_chunks(s), client)
         if v.passed:
             return {"verdict": v.model_dump(), "passed": True}
         tries = s.get("generate_tries", 0)
@@ -176,7 +181,7 @@ def build_graph(
                 q["answer"],
                 " / ".join(q["points"]),
                 date.today().isoformat(),
-                "\n".join(s.get("sources", [])),
+                "\n".join(ch["id"] for ch in focus_chunks(s)),
             ),
         )
         return {"qid": cur.fetchone()[0], "result": "대기"}
@@ -209,7 +214,7 @@ def build_graph(
     graph.add_node("save", save)
     graph.add_node("review", review_)
 
-    graph.add_edge(START, "search")
+    graph.add_conditional_edges(START, route_start, ["search", "generate"])
     graph.add_edge("search", "judge")
     graph.add_conditional_edges("judge", route_judge, ["generate", "search", END])
     graph.add_edge("generate", "check")
@@ -219,6 +224,40 @@ def build_graph(
 
     # 멈춘 흐름 저장소는 앱 연결(conn)과 따로 연다 (같이 쓰면 저장이 섞임)
     return graph.compile(checkpointer=db.checkpointer(test))
+
+
+def route_start(state: State) -> str:
+    """처음 갈 곳. 같은 개념의 다음 묶음(groups를 받아 옴)이면 판단 없이 generate, 아니면 search."""
+    return "generate" if state.get("groups") else "search"
+
+
+def focus_chunks(state: State) -> list[dict]:
+    """이번 실행의 근거 조각 (groups[focus], 노트 순서). 생성·검사·출처가 모두 이 조각만 본다."""
+    wanted = set(state["groups"][state.get("focus", 0)])
+    return [ch for ch in state["chunks"] if ch["id"] in wanted]
+
+
+def ask(graph, concept: str, thread: str, metadata: dict):
+    """개념 하나로 그래프를 돌린다. 실행마다 (thread, out)을 하나씩 내준다 (부른 쪽이 시간·호출을 실행마다 기록하게).
+
+    - 첫 실행: 후보 → 판단으로 질문 묶음(groups)을 정하고 groups[0]으로 질문
+    - groups[1:]: 묶음마다 thread "개념#날짜#2", "#3"으로 다시. START에서 바로 generate (후보·판단은 첫 실행 것)
+    - 첫 실행이 노트 부족 / 개념 아님이면 groups가 없어 한 번으로 끝
+    """
+
+    def run(t: str, state: dict) -> dict:
+        return graph.invoke(
+            {"concept": concept, "page": wiki_page(concept), "thread": t, **state},
+            # LangSmith 이름표: 화면에서 개념으로 찾고, thread로 검토 기록과 맞춰 보게
+            {"configurable": {"thread_id": t}, "run_name": concept, "metadata": {**metadata, "thread": t}},
+        )
+
+    first = run(thread, {"query": concept})
+    yield thread, first
+    groups = first.get("groups", [])
+    for i in range(1, len(groups)):
+        t = f"{thread}#{i + 1}"
+        yield t, run(t, {"chunks": first["chunks"], "groups": groups, "focus": i})
 
 
 def route_judge(state: State) -> str:
@@ -240,14 +279,15 @@ def route_check(state: State) -> str:
 
 
 def generate_batch(count: int, graph, conn: psycopg.Connection, meter: Meter) -> list[dict]:
-    """목차에서 오래 안 나온 개념부터 그래프를 돌려 검토 대기 문제를 count개 채운다.
+    """목차에서 오래 안 나온 개념부터 ask로 돌려 검토 대기 문제를 count개 이상 채운다.
 
-    - 개념 하나 = thread 하나 (thread_id = "개념#오늘 날짜"). 같은 개념이 다른 주에 다시 나와도 섞이지 않게
+    - 질문 하나 = thread 하나 ("개념#오늘 날짜", "#2", …). 같은 개념이 다른 주에 다시 나와도 섞이지 않게
+    - 개념 하나에서 질문 묶음마다 질문 하나 (최대 5개). 고른 개념은 끝까지 만들어서 count를 넘을 수 있음 → 넘친 건 다음 주 검토
     - 오래 안 나온 개념부터. 같은 날짜끼리는 출처 노트를 돌아가며 고른다 (한 묶음 안 질문이 겹치지 않게)
     - 노트 부족 / 개념 아님 / 버림으로 끝나면 다음 개념으로 넘어가 개수를 채운다
     - 이미 대기 중인 개념(지난번에 만들고 검토 안 한 것)은 다시 만들지 않는다
-    - 개념마다 운영 지표를 runs에 기록 (meter: build_graph에 넘긴 것과 같은 Meter. 실패한 실행도)
-    출력: 개념마다 끝난 결과 [{"concept": ..., "result": ..., "thread": ...}, ...]
+    - 실행(질문)마다 운영 지표를 runs에 기록 (meter: build_graph에 넘긴 것과 같은 Meter. 실패한 실행도)
+    출력: 실행마다 끝난 결과 [{"concept": ..., "result": ..., "thread": ...}, ...]
           (터미널에 보여줄 용도, thread로 ops.summary)
     """
     index = load_index()
@@ -270,31 +310,17 @@ def generate_batch(count: int, graph, conn: psycopg.Connection, meter: Meter) ->
 
     results, made = [], 0
     for concept in names:
-        if made == count:
+        if made >= count:
             break
-        thread = f"{concept}#{date.today().isoformat()}"
         meter.calls.clear()  # 이번 실행의 Claude 호출만 남게
         start = time.time()
-        out = graph.invoke(
-            {
-                "concept": concept,
-                "query": concept,
-                "page": wiki_page(concept),
-                "thread": thread,
-            },
-            {
-                "configurable": {"thread_id": thread},
-                # LangSmith 이름표: 화면에서 개념으로 찾고, thread로 검토 기록과 맞춰 보게
-                "run_name": concept,
-                "metadata": {"concept": concept, "thread": thread},
-            },
-        )
-        result = (
-            "대기" if "__interrupt__" in out else out["result"]
-        )  # review에서 멈췄으면 검토 대기
-        record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
-        results.append({"concept": concept, "result": result, "thread": thread})
-        made += result == "대기"
+        for thread, out in ask(graph, concept, f"{concept}#{date.today().isoformat()}", {"concept": concept}):
+            result = "대기" if "__interrupt__" in out else out["result"]  # review에서 멈췄으면 검토 대기
+            record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
+            results.append({"concept": concept, "result": result, "thread": thread})
+            made += result == "대기"
+            meter.calls.clear()  # 다음 실행(같은 개념 다음 묶음)을 따로 재게
+            start = time.time()
     return results
 
 
@@ -351,7 +377,8 @@ def review(qid: int, ok: bool, reason: str, graph, conn: psycopg.Connection) -> 
 if __name__ == "__main__":
     # 주말에 돌리는 명령: 이번 주 문제 만들기 → 바로 터미널 검토
     # 실행: uv run --env-file .env python -m chagok.graph [개수, 기본 5]
-    #       개수 0이면 만들지 않고 남은 검토 대기만 검토
+    #       개수 = 이번에 검토할 문제 수. 대기가 이미 있으면 그만큼 덜 만들고, 넘치게 만든 건 다음 검토로
+    #       개수 0이면 만들지 않고 남은 검토 대기를 전부 검토
     import sys
 
     import chagok.graph as me
@@ -369,8 +396,9 @@ if __name__ == "__main__":
     from chagok.check import SentenceCheck, Verdict
     from chagok.retrieve import ChunkJudge, Judgment
 
-    me.judge = lambda *_: Judgment(
-        chunks=[ChunkJudge(id="a", relevant=True)],
+    me.judge = lambda *_: Judgment(  # GRU만 질문 묶음이 둘 ([a], [b]) → 질문 2개
+        chunks=[ChunkJudge(id="a", relevant=True), ChunkJudge(id="b", relevant=True)],
+        groups=[["a"], ["b"]] if _[0] == "GRU" else [["a", "b"]],
         enough=True,
         missing="",
         new_query="",
@@ -395,16 +423,19 @@ if __name__ == "__main__":
     conn = db.connect(test=True)
     db.setup(conn)
     fake_meter = Meter(None)  # 가짜 노드는 Claude를 안 불러서 호출 0개
-    app = me.build_graph(lambda q: [{"id": "a", "text": "t"}], [], fake_meter, conn, test=True)
+    app = me.build_graph(lambda q: [{"id": "a", "text": "t"}, {"id": "b", "text": "u"}], [], fake_meter, conn, test=True)
     made = me.generate_batch(2, app, conn, fake_meter)
     assert [(r["concept"], r["result"]) for r in made] == [
         ("점수", "개념 아님"),
         ("GRU", "대기"),
-        ("XOR 게이트", "대기"),
-    ], made  # 같은 날짜("-")끼리 A 노트 첫 개념, B 노트 첫 개념, A 노트 두 번째 개념 순
-    assert skipped == ["점수"]
+        ("GRU", "대기"),
+    ], made  # 같은 날짜("-")끼리 A 노트 첫 개념(점수), B 노트 첫 개념(GRU) 순. GRU는 묶음 [a], [b]로 질문 2개
+    assert made[2]["thread"] == made[1]["thread"] + "#2" and skipped == ["점수"]
+    # 질문마다 출처 = 그 묶음 조각만
+    assert [r[0] for r in conn.execute("SELECT sources FROM questions ORDER BY id").fetchall()] == ["a", "b"]
     again = me.generate_batch(1, app, conn, fake_meter)
-    assert [(r["concept"], r["result"]) for r in again] == [("퍼셉트론", "대기")]  # 대기 중인 건 다시 안 만듦
+    assert [(r["concept"], r["result"]) for r in again] == [("XOR 게이트", "대기")]  # 대기 중인 GRU는 다시 안 만듦
+    assert conn.execute("SELECT sources FROM questions WHERE concept = 'XOR 게이트'").fetchone()[0] == "a\nb"  # 묶음 [a, b]
     # 운영 지표: 실행 4번(개념 아님 1 + 대기 3) 모두 runs에 기록
     ops = summary(conn, [r["thread"] for r in made + again])
     assert (ops["runs"], ops["made"], ops["cost_per_question"]) == (4, 3, 0.0), ops
@@ -414,8 +445,8 @@ if __name__ == "__main__":
     first, second = [q["qid"] for q in me.pending(conn)][:2]
     me.review(first, True, "", app, conn)
     me.review(second, False, "너무 쉬움", app, conn)
-    # 먼저 만든 GRU를 승인, XOR 게이트를 반려 → 승인한 GRU만 목차 날짜가 바뀜
-    assert [q["concept"] for q in me.pending(conn)] == ["퍼셉트론"] and asked == ["GRU"]
+    # GRU 첫 질문을 승인, 둘째 질문을 반려 → 승인한 GRU만 목차 날짜가 바뀜
+    assert [q["concept"] for q in me.pending(conn)] == ["XOR 게이트"] and asked == ["GRU"]
     assert conn.execute(
         "SELECT status, reason FROM questions WHERE id = %s", (second,)
     ).fetchone() == ("반려", "너무 쉬움")
@@ -438,13 +469,15 @@ if __name__ == "__main__":
     from chagok.generate import EXAMPLES, load_examples
     from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, load_store, rerank, search
     from chagok.store import EMBED_MODEL
+    from chagok.wiki import source_chunks
 
     count = int(sys.argv[1]) if sys.argv[1:] else 5
     conn = db.connect()
     db.setup(conn)
     client = Meter(anthropic.Anthropic())  # Claude 호출마다 토큰을 적는 기록기로 감쌈
     graph = None
-    if count:
+    to_make = max(0, count - len(me.pending(conn)))  # 지난주에 남은 대기도 이번 검토 개수에 넣음
+    if to_make:
         chunks, docs, index = load_store()
         kiwi, model = Kiwi(), SentenceTransformer(EMBED_MODEL)
         reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
@@ -454,9 +487,9 @@ if __name__ == "__main__":
                 query, search(query, kiwi, model, chunks, docs, index), reranker
             )
 
-        graph = me.build_graph(find, load_examples(EXAMPLES), client, conn)
-        print(f"문제 {count}개 만드는 중...")
-        made = me.generate_batch(count, graph, conn, client)
+        graph = me.build_graph(find, load_examples(EXAMPLES), client, conn, candidates=lambda c: source_chunks(c, chunks))
+        print(f"문제 {to_make}개 만드는 중... (개념마다 질문 묶음 수만큼이라 넘칠 수 있음)")
+        made = me.generate_batch(to_make, graph, conn, client)
         for r in made:
             print(f"  {r['concept']}: {r['result']}")
         ops = summary(conn, [r["thread"] for r in made])
@@ -471,7 +504,7 @@ if __name__ == "__main__":
             lambda q: [], [], client, conn
         )  # 이어가기만: 검색·생성은 안 씀
 
-    todo = me.pending(conn)
+    todo = me.pending(conn)[: count or None]  # 정한 개수만 검토, 나머지는 대기로 다음에
     for i, q in enumerate(todo, start=1):
         print(f"\n[{i}/{len(todo)}] {q['concept']}")
         print(f"질문: {q['question']}")
@@ -499,4 +532,4 @@ if __name__ == "__main__":
     approved = conn.execute(
         "SELECT COUNT(*) FROM questions WHERE status = '승인' AND sent IS NULL"
     ).fetchone()[0]
-    print(f"\n검토 끝. 보낼 승인 문제 {approved}개")
+    print(f"\n검토 끝. 보낼 승인 문제 {approved}개, 다음 검토로 넘긴 대기 {len(me.pending(conn))}개")
