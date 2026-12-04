@@ -13,7 +13,6 @@ LangChain이 애플리케이션의 재료(블록)를 제공한다면, LangGraph�
 - [[에이전트]]
 - [[제어 루프]]
 - [[ReAct]]
-- [[LLM 에이전트]]
 
 ## 출처
 - 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 8. LangChain과 LangGraph > LangGraph

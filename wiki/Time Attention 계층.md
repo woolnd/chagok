@@ -28,3 +28,4 @@ Attention 계층은 두 단계로 계산한다. 1. Attention Weight 계층: Enco
 
 ## 출처
 - 2026-11-17_attention.md#어텐션 > 5. Decoder 개선 ③: Attention 계층
+- 2026-11-17_attention.md#어텐션 > 9. Attention 계층 사용 방법

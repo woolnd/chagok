@@ -19,3 +19,6 @@
 
 ## 출처
 - 2026-11-27_bert_gpt.md#BERT와 GPT > 4. BERT 미세조정과 활용
+- 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 4. RAG 파이프라인 > (7) 리랭킹
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 3. BERT 미세조정
+- 2026-11-27_bert_gpt.md#BERT와 GPT > 7. 왜 지금 LLM은 GPT 구조인가 > 그래도 BERT 계열이 쓰이는 곳

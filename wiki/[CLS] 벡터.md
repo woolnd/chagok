@@ -19,3 +19,4 @@
 
 ## 출처
 - 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 3. BERT 미세조정 > [CLS] 벡터를 출력층에 넣는 이유
+- 2026-11-27_bert_gpt.md#BERT와 GPT > 3. BERT > 입력 형식

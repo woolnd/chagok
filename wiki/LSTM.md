@@ -25,3 +25,6 @@ LSTM(Long Short-Term Memory)은 RNN에 게이트를 추가해 기울기 소실�
 
 ## 출처
 - 2026-11-09_gated_rnn.md#게이트가 추가된 RNN > 4. LSTM
+- 2026-11-17_attention.md#어텐션 > 8. 양방향 RNN > 양방향 LSTM
+- 2026-11-09_gated_rnn.md#게이트가 추가된 RNN > 6. LSTM 개선
+- 2026-11-09_gated_rnn.md#게이트가 추가된 RNN > 6. LSTM 개선 > 드롭아웃 계층의 위치

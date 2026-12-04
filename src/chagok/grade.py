@@ -21,7 +21,7 @@
 
 import re  # 예시 파일에서 칸 꺼내기
 from pathlib import Path  # 예시 파일 경로
-from typing import Literal, get_args  # 판정 선택지
+from typing import Literal  # 판정 선택지
 
 import anthropic  # Claude API
 import psycopg  # Neon(Postgres) 연결 타입 (같은 개념의 지난 질문)

@@ -16,3 +16,4 @@ BPE(Byte Pair Encoding)는 서브워드 토큰화의 대표적인 방식으로, 
 
 ## 출처
 - 2026-10-26_word_representation.md#자연어와 단어의 분산 표현 > 4. 말뭉치와 전처리
+- 2026-11-27_bert_gpt.md#BERT와 GPT > 2. 공통점: 사전학습과 미세조정 > 공통 기반 기술

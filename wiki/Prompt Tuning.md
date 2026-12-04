@@ -24,3 +24,4 @@ Prompt Tuning(2021)은 지시문 자리를 학습되는 벡터(소프트 프롬�
 
 ## 출처
 - 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > Prompt Tuning: 지시문을 벡터로 학습한다
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > 프롬프트형: Prompt Tuning과 Prefix Tuning

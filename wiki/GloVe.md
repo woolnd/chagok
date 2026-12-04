@@ -20,3 +20,4 @@ GloVe(Global Vectors for Word Representation)는 통계 기반 기법과 추론 
 
 ## 출처
 - 2026-10-28_word2vec.md#word2vec > 5. GloVe
+- 2026-10-28_word2vec.md#word2vec > 3. word2vec > 어느 가중치를 단어 벡터로 쓸까

@@ -23,3 +23,4 @@ Adapter는 트랜스포머 블록 안에 작은 신경망 모듈(Adapter)을 끼
 
 ## 출처
 - 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > Adapter
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 6. PEFT 방식 비교

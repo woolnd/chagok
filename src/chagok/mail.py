@@ -1,7 +1,7 @@
 """메일 발송: 평일 아침마다 승인된 문제 하나를 메일로 보낸다. State를 쓰지 않고 따로 돈다.
 
 흐름 (평일 아침 한 번)
-    data/chagok.db
+    Neon questions 표
       │ next_question   승인 + 아직 안 보낸 문제 중 가장 오래된 것 하나 (없으면 끝)
       │ format_mail     제목, 본문 HTML (TEMPLATE: 질문 → 여백 → 모범 답안·채점 포인트·출처)
       │ send            Resend API로 보내기 (받는 사람은 목록)

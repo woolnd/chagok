@@ -16,3 +16,4 @@ STE는 round 같은 양자화 연산은 미분하면 기울기가 0이 되거나
 
 ## 출처
 - 2026-12-04_model_compression.md#모델 경량화와 양자화 > 6. 양자화 방법: PTQ와 QAT > QAT
+- 2026-12-04_model_compression.md#모델 경량화와 양자화 > 6. 양자화 방법: PTQ와 QAT > 가짜 양자화

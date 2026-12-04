@@ -18,3 +18,4 @@
 
 ## 출처
 - 2026-12-04_model_compression.md#모델 경량화와 양자화 > 6. 양자화 방법: PTQ와 QAT > 동적 PTQ
+- 2026-12-04_model_compression.md#모델 경량화와 양자화 > 6. 양자화 방법: PTQ와 QAT > 세 방식 비교

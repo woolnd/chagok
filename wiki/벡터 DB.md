@@ -13,3 +13,4 @@
 
 ## 출처
 - 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 4. RAG 파이프라인 > (4) 벡터 DB
+- 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 4. RAG 파이프라인 > (6) 검색

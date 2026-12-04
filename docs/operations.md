@@ -18,12 +18,12 @@ LANGSMITH_TRACING=true LANGSMITH_API_KEY=… LANGSMITH_PROJECT=chagok  # 실행 
 
 
 ## 운영 (Neon + GitHub Actions)
-나 혼자 복습하려고 쓰는 도구라 항상 켜 둘 서버가 없다. DB는 Neon, 평일 메일은 GitHub Actions 예약 실행.
+나 혼자 복습하려고 쓰는 도구라 항상 켜 둘 서버가 없다. DB는 Neon, 평일 메일은 cron-job.org가 깨우는 GitHub Actions.
 
 ```
 주말 (맥)            문제 만들기·검토 (python -m chagok.graph) ──┐
                                                               ├──▶ Neon (진짜 DB, main 브랜치)
-평일 아침 (GitHub Actions) 메일 하나 (python -m chagok.mail) ──┘
+평일 아침 (cron-job.org → GitHub Actions) 메일 하나 (python -m chagok.mail) ──┘
 시험·실험                                         ─────────────▶ Neon (test 브랜치)
 ```
 

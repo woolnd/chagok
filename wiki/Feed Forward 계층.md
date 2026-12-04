@@ -24,3 +24,6 @@ Feed Forward 계층은 시간 방향으로 독립적으로 처리하는 피드�
 
 ## 출처
 - 2026-11-17_attention.md#어텐션 > 17. 멀티헤드와 블록 부품
+- 2026-11-17_attention.md#어텐션 > 14. 트랜스포머의 구조 > 전체 구조
+- 2026-11-17_attention.md#어텐션 > 18. Encoder 블록과 Decoder 블록 > Encoder 블록
+- 2026-11-27_bert_gpt.md#BERT와 GPT > 5. GPT > 구조

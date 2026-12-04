@@ -3,6 +3,7 @@
 흐름
     raw/*.md
       │ parse_note → make_chunks     조각 목록 [{id, text, file, page, ...}, ...]
+      │ make_chunks: ### 소제목 하나 = 조각 하나 (exp-004)
       │ save_chunks                  조각 원본 → store/chunks.json
       │ save_bm25                    kiwi 형태소 → store/bm25_tokens.json
       │ save_faiss                   bge-m3 벡터 → store/faiss.index
@@ -28,10 +29,7 @@ from chagok.parse import parse_note
 
 ROOT = Path(__file__).parents[2]
 RAW = ROOT / "raw"
-# 청킹 단위별 저장 폴더
-STORES = {"##": ROOT / "store", "긴것만": ROOT / "store-long", "###": ROOT / "store-h3"}
-UNIT = "###"  # 운영 조각 단위: ### 소제목 (exp-004: 토큰 -48%, 정밀도 0.58 → 0.76, 승인율 유지)
-STORE = STORES[UNIT]
+STORE = ROOT / "store"  # 조각 단위는 ### 소제목 (exp-004: 토큰 -48%, 정밀도 0.58 → 0.76, 승인율 유지)
 
 # BM25에 남길 kiwi 품사
 #   남김: NNG 일반명사(기울기), NNP 고유명사, SL 영어(LSTM), SN 숫자(0),
@@ -45,14 +43,13 @@ HNSW_M = 16
 EF_SEARCH = 64
 
 
-def load_chunks(raw: Path, unit: str = UNIT) -> list[dict]:
-    """raw/의 노트를 전부 파싱·청킹해서 조각 목록으로 만든다. unit은 chunk.make_chunks 참고."""
-    too_long = reranker_too_long() if unit == "긴것만" else None
+def load_chunks(raw: Path) -> list[dict]:
+    """raw/의 노트를 전부 파싱·청킹해서 조각 목록으로 만든다."""
     paths = sorted(raw.glob("*.md"))
     chunks = []
     for path in paths:
         note = parse_note(path)
-        note_chunks = make_chunks(note, unit, too_long)
+        note_chunks = make_chunks(note)
         chunks.extend(note_chunks)
 
     return chunks
@@ -118,31 +115,25 @@ def save_faiss(chunks: list[dict], path: Path) -> None:
     faiss.write_index(index, str(path))
 
 
-def ingest(unit: str = UNIT) -> None:
-    """raw/ 전체를 적재한다. 새 노트가 생기면 이것만 다시 돌린다. unit을 바꾸면 STORES[unit] 폴더에 따로."""
-    store = STORES[unit]
-    store.mkdir(exist_ok=True)
-    chunks = load_chunks(RAW, unit)
-    save_chunks(chunks, store / "chunks.json")
-    save_bm25(chunks, store / "bm25_tokens.json")
-    save_faiss(chunks, store / "faiss.index")
+def ingest() -> None:
+    """raw/ 전체를 적재한다. 새 노트가 생기면 이것만 다시 돌린다."""
+    STORE.mkdir(exist_ok=True)
+    chunks = load_chunks(RAW)
+    save_chunks(chunks, STORE / "chunks.json")
+    save_bm25(chunks, STORE / "bm25_tokens.json")
+    save_faiss(chunks, STORE / "faiss.index")
 
 
 if __name__ == "__main__":
-    # raw/ 전체를 적재하고 확인 (실행: uv run python -m chagok.store [##|긴것만|###])
-    #   안 주면 운영 단위(UNIT = ###, store-h3/). 다른 단위는 실험용 폴더에 따로
-    import sys
-
-    unit = sys.argv[1] if len(sys.argv) > 1 else UNIT
-    ingest(unit)
-    STORE = STORES[unit]
+    # raw/ 전체를 적재하고 확인 (실행: uv run python -m chagok.store)
+    ingest()
 
     chunks = json.loads((STORE / "chunks.json").read_text(encoding="utf-8"))
     tokens = json.loads((STORE / "bm25_tokens.json").read_text(encoding="utf-8"))
     index = faiss.read_index(str(STORE / "faiss.index"))
 
     # 세 파일의 개수가 조각 수와 같은지 (i번째 = i번째 조각)
-    assert len(chunks) == len(load_chunks(RAW, unit)), len(chunks)
+    assert len(chunks) == len(load_chunks(RAW)), len(chunks)
     assert len(tokens) == len(chunks), len(tokens)
     assert index.ntotal == len(chunks), index.ntotal
 
@@ -157,6 +148,10 @@ if __name__ == "__main__":
     _, top = index.search(vectors, 1)
     assert all(top[i][0] == i for i in range(len(chunks))), [i for i in range(len(chunks)) if top[i][0] != i]
 
+    # 리랭커 한도를 넘는 조각: 뒤쪽은 리랭커가 못 읽음 → 노트에 ### 소제목을 더 넣어 나눈다 (#46)
+    too_long = reranker_too_long()
+    over = [ch["id"] for ch in chunks if too_long(ch["text"])]
     print(f"조각 {len(chunks)}개 → {STORE.name}/chunks.json, bm25_tokens.json, faiss.index 저장")
+    print(f"리랭커 한도를 넘는 조각 {len(over)}개" + "".join(f"\n  {i}" for i in over))
     print(f"첫 조각 단어 {len(tokens[0])}개: {tokens[0][:10]}")
     print("OK")

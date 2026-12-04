@@ -8,7 +8,5 @@
   "top_k": 10,
   "rerank_keep": 3,
   "ef_search": 64,
-  "wiki_on": true,
-  "rerank_split": true,
-  "chunk_unit": "##"
+  "wiki_on": true
 }

@@ -26,3 +26,8 @@
 ## 출처
 - 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 2. seq2seq
 - 2026-11-17_attention.md#어텐션 > 1. seq2seq의 문제점
+- 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 7. seq2seq를 이용하는 애플리케이션
+- 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 6. seq2seq 개선
+- 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 4. seq2seq 구현 > seq2seq 클래스
+- 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 4. seq2seq 구현
+- 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 5. seq2seq 학습과 평가

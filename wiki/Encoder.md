@@ -27,3 +27,5 @@ Encoder는 RNN으로 입력 문장을 은닉 상태 벡터(hidden state vector) 
 - 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 4. seq2seq 구현
 - 2026-11-17_attention.md#어텐션 > 1. seq2seq의 문제점
 - 2026-11-17_attention.md#어텐션 > 18. Encoder 블록과 Decoder 블록
+- 2026-11-17_attention.md#어텐션 > 6. 어텐션을 갖춘 seq2seq의 역전파 > Encoder의 hs: 모든 시각에서 기울기를 받는다
+- 2026-11-17_attention.md#어텐션 > 2. Encoder 개선 > 모든 시각의 은닉 상태 이용하기

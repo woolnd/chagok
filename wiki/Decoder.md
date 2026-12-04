@@ -26,3 +26,5 @@ seq2seq(sequence to sequence)는 2개의 RNN으로 시계열 데이터를 다른
 - 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 4. seq2seq 구현
 - 2026-11-17_attention.md#어텐션 > 1. seq2seq의 문제점
 - 2026-11-17_attention.md#어텐션 > 18. Encoder 블록과 Decoder 블록
+- 2026-11-17_attention.md#어텐션 > 3. Decoder 개선 ①: 선택을 가중합으로 > 사람은 어떻게 번역하나?
+- 2026-11-17_attention.md#어텐션 > 19. 출력층과 추론 > 출력층과 학습, 추론

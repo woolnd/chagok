@@ -27,3 +27,5 @@ seq2seq는 Encoder-Decoder 모델이라고도 한다. word2vec에서 본 인코�
 
 ## 출처
 - 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 2. seq2seq
+- 2026-11-11_rnn_text_generation.md#RNN을 사용한 문장 생성 > 4. seq2seq 구현 > Encoder 클래스
+- 2026-11-17_attention.md#어텐션 > 20. 트랜스포머의 성과와 그 이후 > 트랜스포머 이후

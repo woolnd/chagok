@@ -18,3 +18,7 @@ NSP(Next Sentence Prediction)는 두 문장을 주고, B가 A의 실제 다음 �
 
 ## 출처
 - 2026-11-27_bert_gpt.md#BERT와 GPT > 3. BERT
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 3. BERT 미세조정
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 3. BERT 미세조정 > [CLS] 벡터를 출력층에 넣는 이유
+- 2026-11-27_bert_gpt.md#BERT와 GPT > 8. 그 밖의 모델들
+- 2026-11-27_bert_gpt.md#BERT와 GPT > 6. BERT와 GPT 비교 > 한눈에 보기

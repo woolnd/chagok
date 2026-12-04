@@ -18,3 +18,4 @@ RLHF(Reinforcement Learning from Human Feedback)는 사람이 매긴 답변 선�
 
 ## 출처
 - 2026-11-27_bert_gpt.md#BERT와 GPT > 5. GPT
+- 2026-10-22_deep_learning.md#딥러닝 > 4. 학습 방식의 종류 > 강화학습

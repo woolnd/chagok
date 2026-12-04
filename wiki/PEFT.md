@@ -19,3 +19,9 @@ PEFT(Parameter-Efficient Fine-Tuning)는 원래 모델의 가중치는 전부 �
 
 ## 출처
 - 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 2. 미세조정 방식 > PEFT
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 6. PEFT 방식 비교
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > Adapter
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 7. 미세조정 vs 프롬프트 vs RAG
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > 프롬프트형: Prompt Tuning과 Prefix Tuning
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > Prefix Tuning: 모든 층에 벡터를 붙인다
