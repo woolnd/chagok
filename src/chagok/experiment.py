@@ -278,6 +278,11 @@ if __name__ == "__main__":
             sr = search_scores(group, find)
             print(f"{name}: 추정 승인율 {sum(g.decision == '승인' for g in mine)}/{len(mine)} · R@1 {sr['recall@1']:.2f} · MRR {sr['mrr']:.3f}")
 
+    # 8. 반려된 문제와 이유 (지시문을 바꾸기 전·후로 반려 이유가 달라졌는지 보려고)
+    for r, g in zip(made, grades):
+        if g.decision != "승인":
+            print(f"\n[반려] {r['concept']}\n  질문: {r['question']['question']}\n  이유: {g.reason}")
+
     if limit is None:
         append_report(line)
         print(f"→ {REPORT.relative_to(ROOT)}에 추가")

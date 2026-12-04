@@ -1,6 +1,6 @@
 {
   "name": "exp-007",
-  "changed": "개념당 질문 여러 개 (#52: 위키 출처 조각 + 앞뒤 → 질문 묶음, 최대 2개)",
+  "changed": "#54 바꾸기 전 기준선 (조각 묶음 이름·판단 지시문 정리 후, 생성 지시문은 그대로)",
   "gen_model": "claude-haiku-5-5",
   "check_model": "claude-haiku-5-5",
   "retrieve_model": "claude-haiku-5-5",
