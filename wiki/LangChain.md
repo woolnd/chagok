@@ -10,10 +10,12 @@ LangChain은 LLM 기반 애플리케이션을 쉽게 만들기 위한 오픈소�
 
 ## 관련 개념
 - [[LLM]]
-- [[LLM 에이전트]]
+- [[에이전트]]
 - [[역할 토큰]]
 - [[벡터 DB]]
 - [[함수 호출]]
 
 ## 출처
 - 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 8. LangChain과 LangGraph > LangChain
+- 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 8. LangChain과 LangGraph > LangGraph
+- 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 8. LangChain과 LangGraph > LangChain과 LangGraph 비교

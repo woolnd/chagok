@@ -26,3 +26,6 @@ GPT(Generative Pre-trained Transformer)는 2018년 OpenAI가 발표했다. 트�
 
 ## 출처
 - 2026-11-27_bert_gpt.md#BERT와 GPT > 5. GPT
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 4. GPT 미세조정 > GPT의 사전학습
+- 2026-11-27_bert_gpt.md#BERT와 GPT > 7. 왜 지금 LLM은 GPT 구조인가
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 4. GPT 미세조정 > GPT 미세조정의 형태

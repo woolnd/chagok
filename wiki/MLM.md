@@ -20,3 +20,5 @@ BERT의 첫 번째 사전학습 문제로, 문장의 단어 일부를 가리고 
 
 ## 출처
 - 2026-11-27_bert_gpt.md#BERT와 GPT > 3. BERT
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 3. BERT 미세조정
+- 2026-11-27_bert_gpt.md#BERT와 GPT > 6. BERT와 GPT 비교 > 한눈에 보기

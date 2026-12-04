@@ -30,3 +30,5 @@ word2vec은 신경망으로 단어를 의미를 담은 밀집 벡터(분산 표�
 
 ## 출처
 - 2026-10-28_word2vec.md#word2vec > 3. word2vec
+- 2026-10-28_word2vec.md#word2vec > 4. 통계 기반 vs 추론 기반 > 분산 표현의 성격
+- 2026-10-31_word2vec_speedup.md#word2vec 속도 개선 > 3. 네거티브 샘플링

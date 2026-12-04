@@ -21,3 +21,5 @@ Prefix Tuning(2021)은 입력층뿐 아니라 모든 층의 어텐션에 학습�
 
 ## 출처
 - 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > Prefix Tuning: 모든 층에 벡터를 붙인다
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > 프롬프트형: Prompt Tuning과 Prefix Tuning
+- 2026-11-29_peft.md#PEFT (Parameter-Efficient Fine-Tuning) > 5. PEFT의 대표 방식 > Prompt Tuning: 지시문을 벡터로 학습한다

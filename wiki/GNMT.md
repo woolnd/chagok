@@ -19,3 +19,4 @@ GNMT(Google Neural Machine Translation)는 2016년부터 구글 번역이 사용
 
 ## 출처
 - 2026-11-17_attention.md#어텐션 > 11. 구글 신경망 기계 번역(GNMT)
+- 2026-11-17_attention.md#어텐션 > 20. 트랜스포머의 성과와 그 이후 > 성과와 의의

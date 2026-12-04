@@ -22,3 +22,6 @@
 ## 출처
 - 2026-11-17_attention.md#어텐션 > 3. Decoder 개선 ①: 선택을 가중합으로
 - 2026-11-17_attention.md#어텐션 > 4. Decoder 개선 ②: 가중치 a 구하기
+- 2026-11-17_attention.md#어텐션 > 7. 어텐션 시각화와 얼라인먼트
+- 2026-11-17_attention.md#어텐션 > 5. Decoder 개선 ③: Attention 계층 > 두 단계 계산
+- 2026-11-17_attention.md#어텐션 > 16. 셀프어텐션 이해하기 > seq2seq 어텐션과 나란히 보기

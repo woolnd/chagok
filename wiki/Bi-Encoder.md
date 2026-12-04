@@ -18,3 +18,4 @@
 
 ## 출처
 - 2026-11-27_bert_gpt.md#BERT와 GPT > 4. BERT 미세조정과 활용
+- 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 4. RAG 파이프라인 > (3) 임베딩

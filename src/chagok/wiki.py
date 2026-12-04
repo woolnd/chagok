@@ -9,6 +9,12 @@
       ▼
     index.md             새 개념을 "마지막 출제: -" 로 추가 (기존 개념의 날짜는 그대로)
 
+흐름 (출처 채우기: 위키를 만든 뒤, 새 노트가 생기면 다시, #50)
+    개념 이름으로 검색 10개
+      │ fill_sources       AI가 "[개념]에 대한 조각"만 고름 → 지금 출처에 없는 조각(###)만 출처 끝에 더함
+      ▼                    (만들 때는 노트 하나씩 뽑아서, 나중 노트가 설명한 개념이 출처에서 빠짐. 예: RAG)
+    wiki/{개념}.md       정의·핵심 포인트·출제 날짜는 그대로, 출처만 늘어남
+
 흐름 (쓰기: 문제 만들 때)
     pick_concept         목차에서 오래 나오지 않은 개념 하나 (한 번도 안 나온 것부터)
     wiki_page            개념 페이지 글 (WIKI_ON이 False면 빈 글) → generate의 page
@@ -32,6 +38,7 @@ import anthropic  # Claude API
 from pydantic import BaseModel  # 출력 형식 (개념 목록, 개념 페이지)
 
 from chagok.generate import MAX_TOKENS, format_chunks
+from chagok.search import is_hit  # 출처 비교 (## 출처 ↔ ### 조각)
 from chagok.store import ROOT
 
 WIKI_ON = True  # False면 위키 없이 "검색만"
@@ -58,6 +65,14 @@ PAGE_SYSTEM = """너는 학습 노트로 개념 페이지를 쓰는 정리자다
 - 정의: 한두 문장. 노트의 표현을 최대한 그대로 쓴다.
 - 핵심 포인트: 이 개념으로 문제를 낸다면 꼭 물어야 할 것. 3개 안팎.
 - 관련 개념: 주어진 개념 목록 안에서만 고른다. 없으면 비운다."""
+
+
+# 출처 채우기 지시문 (#48 시뮬레이션으로 정함: 이보다 넓으면 어텐션에 뉴럴 튜링 머신·GPT 절까지 붙음)
+FILL_SYSTEM = """[개념]에 대한 조각의 id("출처:" 줄 그대로)만 고른다. 다른 개념을 설명하다 지나가며 나오면 고르지 않는다."""
+
+
+class Picked(BaseModel):
+    ids: list[str]  # 고른 조각 id
 
 
 class Concept(BaseModel):
@@ -210,7 +225,7 @@ def tidy_concepts(
                 s for s in merged[name].sources if s not in tidied[end].sources
             ]
             log.append(f"합침: {name} → {end}")
-        else:  # 이미 있는 개념으로 합침. ponytail: 그 페이지 출처는 그대로 (주간 점검에서)
+        else:  # 이미 있는 개념으로 합침. 그 페이지 출처는 그대로 (--fill이 채움)
             log.append(f"합침: {name} → {end} (이미 있는 개념)")
     return tidied, log
 
@@ -308,6 +323,43 @@ def note_of(name: str) -> str:
     return first.removeprefix("- ").partition("#")[0]
 
 
+def page_sources(name: str) -> list[str]:
+    """개념 페이지의 출처 id 목록 (출처는 페이지 맨 끝 절)."""
+    return [s.removeprefix("- ") for s in load_page(name).split("## 출처\n")[1].splitlines() if s.strip()]
+
+
+def add_sources(name: str, ids: list[str]) -> None:
+    """출처 끝에 조각 id를 더한다. 정의·핵심 포인트·관련 개념은 그대로."""
+    text = load_page(name).rstrip("\n")
+    page_path(name).write_text(text + "".join(f"\n- {i}" for i in ids) + "\n", encoding="utf-8")
+
+
+def fill_sources(name: str, found: list[dict], client: anthropic.Anthropic) -> list[str]:
+    """개념 하나: 검색 조각(found) 중 AI가 "[개념]에 대한 조각"을 고르고, 지금 출처에 없는 것만 더한다. 더한 id를 돌려준다.
+
+    - AI가 id를 줄여 쓰면 마지막 소제목이 같은 검색 조각으로 맞춘다
+    - 이미 있는 출처(## 절이면 그 아래 ### 조각도)와 겹치면 더하지 않는다 (is_hit)
+    """
+    response = client.messages.parse(
+        model=WIKI_MODEL,
+        max_tokens=MAX_TOKENS,
+        system=FILL_SYSTEM,
+        messages=[{"role": "user", "content": f"[개념]\n{name}\n\n[노트 조각]\n{format_chunks(found)}"}],
+        output_format=Picked,
+    )
+    if response.stop_reason in ("refusal", "max_tokens"):
+        raise RuntimeError(f"{name}: 출처 채우기 실패 ({response.stop_reason})")
+
+    ids = [c["id"] for c in found]
+    tail = {i.split(" > ")[-1]: i for i in ids}
+    picked = [i if i in ids else tail.get(i.split(" > ")[-1].strip()) for i in response.parsed_output.ids]
+    old = page_sources(name)
+    new = [i for i in dict.fromkeys(p for p in picked if p) if not is_hit(i, old)]
+    if new:
+        add_sources(name, new)
+    return new
+
+
 def save_graph(path: Path = ROOT / "docs" / "graph.json") -> None:
     """위키 그래프 데이터 (docs/graph.html이 읽음). 위키를 다시 만들면 같이 다시 만든다.
 
@@ -395,7 +447,7 @@ def build(
         print("\n".join(log) or "정리할 것 없음")
 
     # 3. 목차에 없는 개념만 페이지 쓰기
-    # ponytail: 이미 있는 개념에 새 노트 출처가 생겨도 페이지는 그대로. 주간 점검에서 다룸
+    # 이미 있는 개념에 새 노트 출처가 생겨도 페이지는 그대로. 출처는 --fill이 채움, 정의·핵심 포인트는 주간 점검에서
     # 핵심 포인트가 0개면 그 개념만 건너뜀: 노트에 설명이 거의 없어 문제를 낼 수 없음
     new = list(merged.values())
     names = list(index) + [c.name for c in new]
@@ -446,10 +498,11 @@ if __name__ == "__main__":
     # 2. 노트로 build → wiki/ 에 페이지·목차. 출처가 실제 조각 id인지, 관련 개념이 목차에 있는지
     # 실행: uv run --env-file .env python -m chagok.wiki [노트 파일 이름 ...]
     #       노트를 안 주면 아직 위키 출처에 없는 노트만 (다시 돌려도 이미 만든 노트는 다시 뽑지 않게)
+    #       --fill [개념 ...]: 출처 채우기 (개념을 안 주면 목차 전체, "x"는 빼고)
     import sys
     import tempfile
 
-    from chagok.search import is_hit, load_store
+    from chagok.search import load_store
 
     real_wiki, real_index = WIKI, INDEX
     WIKI = Path(tempfile.mkdtemp()) / "wiki"
@@ -464,10 +517,22 @@ if __name__ == "__main__":
     mark_skipped("패딩 (CNN)")
     assert pick_concept(load_index()) == "퍼셉트론"  # "x"는 고르지 않음
     assert page_path("입력/출력").name == "입력-출력.md"
+
+    # 출처 채우기 (AI 응답을 가짜로): 이미 있는 절 아래 조각은 안 더함, 줄여 쓴 id는 맞춤, 없는 id는 버림
+    from types import SimpleNamespace
+
+    save_page(Concept(name="RAG", sources=["b.md#B > 7. 왜 GPT인가"]), Page(definition="d", points=["p"], related=[]))
+    found = [{"id": "b.md#B > 7. 왜 GPT인가 > RAG 언급", "text": ""}, {"id": "a.md#A > 3. RAG > RAG의 개념", "text": ""},
+             {"id": "a.md#A > 4. 파이프라인 > (6) 검색", "text": ""}]
+    picked = ["b.md#B > 7. 왜 GPT인가 > RAG 언급", "a.md#A > 3. RAG > RAG의 개념", "(6) 검색", "없는 조각"]
+    fake_fill = SimpleNamespace(messages=SimpleNamespace(parse=lambda **_: SimpleNamespace(
+        stop_reason="end_turn", parsed_output=Picked(ids=picked))))
+    assert fill_sources("RAG", found, fake_fill) == ["a.md#A > 3. RAG > RAG의 개념", "a.md#A > 4. 파이프라인 > (6) 검색"]
+    assert page_sources("RAG") == ["b.md#B > 7. 왜 GPT인가", "a.md#A > 3. RAG > RAG의 개념", "a.md#A > 4. 파이프라인 > (6) 검색"]
+    assert "## 정의\nd" in load_page("RAG") and fill_sources("RAG", found, fake_fill) == []  # 두 번 돌려도 그대로
     WIKI, INDEX = real_wiki, real_index
 
     # 정리 적용 (AI 응답을 가짜로): 합치기, 없는 대상이면 무시, 순환은 그대로
-    from types import SimpleNamespace
 
     src = {
         "스킵 연결": "n#t > 1. 스킵 연결",
@@ -501,7 +566,27 @@ if __name__ == "__main__":
     )
     assert len(tidied["스킵 연결"].sources) == 2
 
-    chunks, _, _ = load_store()
+    chunks, docs, faiss_index = load_store()
+    if "--fill" in sys.argv:
+        from kiwipiepy import Kiwi
+        from sentence_transformers import CrossEncoder, SentenceTransformer
+
+        from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, rerank, search
+        from chagok.store import EMBED_MODEL
+
+        kiwi, model = Kiwi(), SentenceTransformer(EMBED_MODEL)
+        reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
+        client = anthropic.Anthropic()
+        index = load_index()
+        names = sys.argv[sys.argv.index("--fill") + 1:] or [n for n in index if index[n] != SKIP]
+        one_before = sum(len({s.split("#")[0] for s in page_sources(n)}) == 1 for n in index)
+        for n, name in enumerate(names, start=1):
+            found = rerank(name, search(name, kiwi, model, chunks, docs, faiss_index), reranker, keep=10)
+            new = fill_sources(name, found, client)
+            print(f"[{n}/{len(names)}] {name}: +{len(new)} " + ", ".join(i.split("#")[0][11:-3] + " " + i.split(" > ")[-1] for i in new), flush=True)
+        one_after = sum(len({s.split("#")[0] for s in page_sources(n)}) == 1 for n in index)
+        print(f"출처 노트가 1개뿐인 개념 {one_before} → {one_after} (전체 {len(index)})")
+        sys.exit(0)
     done = {
         s.split("#")[0]
         for name in load_index()

@@ -20,3 +20,4 @@ BoW(Bag of Words)는 문서 안에 각 단어가 몇 번 나오는지 세어 문
 
 ## 출처
 - 2026-10-26_word_representation.md#자연어와 단어의 분산 표현 > 8. BoW와 TF-IDF
+- 2026-10-31_word2vec_speedup.md#word2vec 속도 개선 > 4. 분산 표현의 활용과 평가 > 문장을 벡터로 바꾸기

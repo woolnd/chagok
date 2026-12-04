@@ -21,3 +21,6 @@
 
 ## 출처
 - 2026-11-17_attention.md#어텐션 > 20. 트랜스포머의 성과와 그 이후
+- 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 6. 에이전트 > Function Calling: LLM이 도구를 쓰는 방법
+- 2026-10-26_word_representation.md#자연어와 단어의 분산 표현 > 4. 말뭉치와 전처리 > LLM과 토큰 수
+- 2026-12-03_agent_rag.md#LLM 에이전트와 RAG > 1. LLM을 더 잘 쓰는 세 가지 방향

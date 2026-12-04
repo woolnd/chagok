@@ -15,3 +15,4 @@ vLLM의 PagedAttention은 어텐션 노트에서 본 "KV 캐시가 GPU 메모리
 
 ## 출처
 - 2026-12-04_model_compression.md#모델 경량화와 양자화 > 9. 실행 엔진 > 플랫폼 중심 엔진
+- 2026-12-04_model_compression.md#모델 경량화와 양자화 > 10. 배포 환경별 전략

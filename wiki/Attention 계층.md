@@ -27,3 +27,5 @@
 ## 출처
 - 2026-11-17_attention.md#어텐션 > 5. Decoder 개선 ③: Attention 계층
 - 2026-11-17_attention.md#어텐션 > 6. 어텐션을 갖춘 seq2seq의 역전파
+- 2026-11-17_attention.md#어텐션 > 9. Attention 계층 사용 방법
+- 2026-11-17_attention.md#어텐션 > 4. Decoder 개선 ②: 가중치 a 구하기 > 어디에 주목할지는 어떻게 학습되나?
