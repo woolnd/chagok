@@ -26,7 +26,7 @@ import chagok.check
 import chagok.generate
 import chagok.grade
 import chagok.retrieve
-import chagok.graph as graph_mod  # ask·focus_chunks (질문 묶음마다 실행)
+import chagok.graph as graph_mod  # ask·focus_chunks (조각 묶음마다 실행)
 import chagok.wiki
 from chagok.generate import EXAMPLES
 from chagok.grade import grade, load_labeled, pick_shots
@@ -95,7 +95,7 @@ def search_scores(concepts: list[dict], find) -> dict:
 def run(cfg: dict, concepts: list[dict], graph, conn, meter) -> list[dict]:
     """평가셋 개념마다 graph.ask로 돌린다 (generate_batch와 같지만 개념을 목차가 아니라 평가셋에서).
 
-    - 개념 하나에서 질문 묶음마다 실행 하나 (thread = f"{cfg['name']}#{개념}", "#2", …). 실행마다 시간·호출 기록
+    - 개념 하나에서 조각 묶음마다 실행 하나 (thread = f"{cfg['name']}#{개념}", "#2", …). 실행마다 시간·호출 기록
     - 출력: 실행마다 [{"concept", "thread", "result", "question"(대기일 때 dict), "chunks"(근거 조각), "precision", "verdict"}, ...]
     """
     results = []
@@ -111,7 +111,7 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter) -> list[dict]:
                 "thread": thread,
                 "result": result,
                 "question": out.get("question") if result == "대기" else None,
-                "chunks": graph_mod.focus_chunks(out) if out.get("groups") else out.get("chunks", []),  # 채점에 넘길 근거 조각
+                "chunks": graph_mod.focus_chunks(out) if out.get("bundles") else out.get("chunks", []),  # 채점에 넘길 근거 조각
                 "precision": out.get("precision"),  # 첫 실행에만 있음 (다음 묶음은 판단을 다시 안 함)
                 "verdict": out.get("verdict"),
             })

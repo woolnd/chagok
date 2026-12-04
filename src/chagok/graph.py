@@ -1,13 +1,13 @@
 """전체 흐름 (LangGraph): 개념 하나로 검색 → 검색 루프 → 생성 → 근거 루프 → 내 검토에서 멈춤.
 
-흐름 (질문 하나 = thread 하나. 개념 하나에서 질문 묶음마다 질문 하나, 최대 5개, #52)
+흐름 (질문 하나 = thread 하나. 개념 하나에서 조각 묶음마다 질문 하나, 최대 2개, #52)
     START
       ├─ 처음 ──────────────▶ search
       └─ 같은 개념 다음 묶음 ▶ generate (후보·판단은 첫 실행 것을 그대로)
     search        처음엔 위키 출처 조각 + 앞뒤 (wiki.source_chunks), 위키를 껐거나 다시 찾을 땐 find(검색어) → 조각 3개
       ▼
-    judge         검색 루프 판단 (retrieve.judge) → 질문 묶음 (groups)
-      ├─ 충분 ──────────────▶ generate (groups[focus] 조각만으로)
+    judge         검색 루프 판단 (retrieve.judge) → 조각 묶음 (bundles: 한 질문으로 같이 물을 수 있는 조각들)
+      ├─ 충분 ──────────────▶ generate (bundles[focus] 조각만으로)
       ├─ 부족, 시도 남음 ───▶ search (검색어 = 새 검색어)
       ├─ 부족, 시도 끝 ─────▶ END   (노트 부족)
       └─ 개념 아님 ─────────▶ END   (목차에 x)
@@ -25,7 +25,7 @@
 
 밖에서 부르는 함수 (나중에 FastAPI가 그대로 부를 수 있게 셋으로 나눔)
     generate_batch(count)   이번 주 문제 만들기: 문제 count개가 될 때까지 개념을 골라 ask로 돌림 → review에서 멈춤
-    ask(concept)            개념 하나: 첫 실행이 질문 묶음을 정하고, 나머지 묶음마다 다시 돌림
+    ask(concept)            개념 하나: 첫 실행이 조각 묶음을 정하고, 나머지 묶음마다 다시 돌림
     pending()               검토 대기 문제 목록 (DB)
     review(qid, ok, reason) 멈춘 그래프를 승인/반려로 이어감
 
@@ -75,8 +75,8 @@ class State(TypedDict, total=False):
     search_tries: int  # 검색 다시 한 횟수
     generate_tries: int  # 생성 다시 한 횟수
     result: str  # 끝난 이유: 대기 / 승인 / 반려 / 노트 부족 / 개념 아님 / 버림
-    groups: list[list[str]]  # 질문 묶음 (judge_가 채움): 묶음마다 조각 id 1~3개. 질문 하나 = 묶음 하나
-    focus: int  # 이번 실행의 묶음 번호 (groups[focus], 없으면 0). 그 조각들이 근거이자 출처 (DB에 저장, 메일에 씀)
+    bundles: list[list[str]]  # 조각 묶음 (judge_가 채움): 묶음마다 조각 id 1~3개. 질문 하나 = 묶음 하나
+    focus: int  # 이번 실행의 묶음 번호 (bundles[focus], 없으면 0). 그 조각들이 근거이자 출처 (DB에 저장, 메일에 씀)
     thread: str  # 그래프 thread_id = "개념#날짜" (같은 개념이 다른 주에 다시 나와도 섞이지 않게)
     qid: int  # DB 문제 번호 (save 뒤)
     review: dict  # 내 검토 결과 {"ok": bool, "reason": str}
@@ -102,7 +102,7 @@ def build_graph(
 
     노드 (각각 짧게)
         search(s)    처음: candidates(개념) (비면 find), 다시 찾을 땐 find(s["query"])
-        judge_(s)    retrieve.judge → 개념 아님이면 mark_skipped, result 정하기, 충분하면 groups, 다시 찾을 땐 query·search_tries
+        judge_(s)    retrieve.judge → 개념 아님이면 mark_skipped, result 정하기, 충분하면 bundles, 다시 찾을 땐 query·search_tries
         generate_(s) generate(focus_chunks(s), ..., feedback=s.get("feedback", ""), page=s["page"]).model_dump()
         check_(s)    check(focus_chunks(s)) → 탈락이면 feedback·generate_tries, 시도 끝이면 result "버림"
         save(s)      DB에 status "대기"로 넣고 {"qid": ..., "result": "대기"}. 출처 = 묶음 조각
@@ -129,7 +129,7 @@ def build_graph(
             mark_skipped(s["concept"])
             return {**first, "enough": False, "result": "개념 아님"}
         if j.enough:
-            return {**first, "enough": True, "groups": j.groups}
+            return {**first, "enough": True, "bundles": j.bundles}
         tries = s.get("search_tries", 0)
         if tries >= RETRIEVE_RETRIES:
             return {**first, "enough": False, "result": "노트 부족"}
@@ -227,22 +227,22 @@ def build_graph(
 
 
 def route_start(state: State) -> str:
-    """처음 갈 곳. 같은 개념의 다음 묶음(groups를 받아 옴)이면 판단 없이 generate, 아니면 search."""
-    return "generate" if state.get("groups") else "search"
+    """처음 갈 곳. 같은 개념의 다음 묶음(bundles를 받아 옴)이면 판단 없이 generate, 아니면 search."""
+    return "generate" if state.get("bundles") else "search"
 
 
 def focus_chunks(state: State) -> list[dict]:
-    """이번 실행의 근거 조각 (groups[focus], 노트 순서). 생성·검사·출처가 모두 이 조각만 본다."""
-    wanted = set(state["groups"][state.get("focus", 0)])
+    """이번 실행의 근거 조각 (bundles[focus], 노트 순서). 생성·검사·출처가 모두 이 조각만 본다."""
+    wanted = set(state["bundles"][state.get("focus", 0)])
     return [ch for ch in state["chunks"] if ch["id"] in wanted]
 
 
 def ask(graph, concept: str, thread: str, metadata: dict):
     """개념 하나로 그래프를 돌린다. 실행마다 (thread, out)을 하나씩 내준다 (부른 쪽이 시간·호출을 실행마다 기록하게).
 
-    - 첫 실행: 후보 → 판단으로 질문 묶음(groups)을 정하고 groups[0]으로 질문
-    - groups[1:]: 묶음마다 thread "개념#날짜#2", "#3"으로 다시. START에서 바로 generate (후보·판단은 첫 실행 것)
-    - 첫 실행이 노트 부족 / 개념 아님이면 groups가 없어 한 번으로 끝
+    - 첫 실행: 후보 → 판단으로 조각 묶음(bundles)을 정하고 bundles[0]으로 질문
+    - bundles[1:]: 묶음마다 thread "개념#날짜#2", "#3"으로 다시. START에서 바로 generate (후보·판단은 첫 실행 것)
+    - 첫 실행이 노트 부족 / 개념 아님이면 bundles가 없어 한 번으로 끝
     """
 
     def run(t: str, state: dict) -> dict:
@@ -254,10 +254,10 @@ def ask(graph, concept: str, thread: str, metadata: dict):
 
     first = run(thread, {"query": concept})
     yield thread, first
-    groups = first.get("groups", [])
-    for i in range(1, len(groups)):
+    bundles = first.get("bundles", [])
+    for i in range(1, len(bundles)):
         t = f"{thread}#{i + 1}"
-        yield t, run(t, {"chunks": first["chunks"], "groups": groups, "focus": i})
+        yield t, run(t, {"chunks": first["chunks"], "bundles": bundles, "focus": i})
 
 
 def route_judge(state: State) -> str:
@@ -282,8 +282,8 @@ def generate_batch(count: int, graph, conn: psycopg.Connection, meter: Meter) ->
     """목차에서 오래 안 나온 개념부터 ask로 돌려 검토 대기 문제를 count개 이상 채운다.
 
     - 질문 하나 = thread 하나 ("개념#오늘 날짜", "#2", …). 같은 개념이 다른 주에 다시 나와도 섞이지 않게
-    - 개념 하나에서 질문 묶음마다 질문 하나 (최대 5개). 고른 개념은 끝까지 만들어서 count를 넘을 수 있음 → 넘친 건 다음 주 검토
-    - 오래 안 나온 개념부터. 같은 날짜끼리는 출처 노트를 돌아가며 고른다 (한 묶음 안 질문이 겹치지 않게)
+    - 개념 하나에서 조각 묶음마다 질문 하나 (최대 2개). 고른 개념은 끝까지 만들어서 count를 넘을 수 있음 → 넘친 건 다음 주 검토
+    - 오래 안 나온 개념부터. 같은 날짜끼리는 출처 노트를 돌아가며 고른다 (한 번에 만드는 문제끼리 겹치지 않게)
     - 노트 부족 / 개념 아님 / 버림으로 끝나면 다음 개념으로 넘어가 개수를 채운다
     - 이미 대기 중인 개념(지난번에 만들고 검토 안 한 것)은 다시 만들지 않는다
     - 실행(질문)마다 운영 지표를 runs에 기록 (meter: build_graph에 넘긴 것과 같은 Meter. 실패한 실행도)
@@ -329,7 +329,7 @@ def related_questions(conn: psycopg.Connection, chunks: list[dict], limit: int =
 
     - 같은 내용을 보고 만들면 개념 이름이 달라도 같은 질문이 나온다
       (예: 계단 함수와 시그모이드 함수가 둘 다 "5. 계단 함수와 시그모이드 함수 비교"를 봄)
-    - 반려한 질문은 메일로 안 나가서 뺀다. 같은 묶음의 앞 문제도 save에서 이미 "대기"로 들어가 있어 피해진다
+    - 반려한 질문은 메일로 안 나가서 뺀다. 이번에 먼저 만든 문제도 save에서 이미 "대기"로 들어가 있어 피해진다
     """
     ids = [ch["id"] for ch in chunks]  # 지금 만들 문제의 조각 id
     rows = conn.execute(
@@ -396,9 +396,9 @@ if __name__ == "__main__":
     from chagok.check import SentenceCheck, Verdict
     from chagok.retrieve import ChunkJudge, Judgment
 
-    me.judge = lambda *_: Judgment(  # GRU만 질문 묶음이 둘 ([a], [b]) → 질문 2개
+    me.judge = lambda *_: Judgment(  # GRU만 조각 묶음이 둘 ([a], [b]) → 질문 2개
         chunks=[ChunkJudge(id="a", relevant=True), ChunkJudge(id="b", relevant=True)],
-        groups=[["a"], ["b"]] if _[0] == "GRU" else [["a", "b"]],
+        bundles=[["a"], ["b"]] if _[0] == "GRU" else [["a", "b"]],
         enough=True,
         missing="",
         new_query="",
@@ -488,7 +488,7 @@ if __name__ == "__main__":
             )
 
         graph = me.build_graph(find, load_examples(EXAMPLES), client, conn, candidates=lambda c: source_chunks(c, chunks))
-        print(f"문제 {to_make}개 만드는 중... (개념마다 질문 묶음 수만큼이라 넘칠 수 있음)")
+        print(f"문제 {to_make}개 만드는 중... (개념마다 조각 묶음 수만큼이라 넘칠 수 있음)")
         made = me.generate_batch(to_make, graph, conn, client)
         for r in made:
             print(f"  {r['concept']}: {r['result']}")

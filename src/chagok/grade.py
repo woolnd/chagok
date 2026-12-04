@@ -76,7 +76,7 @@ def load_labeled(examples: Path) -> list[dict]:
     eval/review_examples.md (50개): "## rNN · 개념" 블록마다
        - 질문, 모범 답안, 채점 포인트(" / "로 나눔), 출처("; "로 나눔. "5. 다층 퍼셉트론"처럼 # 없는 건 앞 출처의 "파일#제목"을 붙임)
        - label: 판정이 승인이면 "승인", 반려면 반려 사유를 REASONS로 옮김 (label_of)
-    - 주말 검토 기록(DB)은 읽지 않는다. 평가셋을 같은 묶음으로 고정하려고, 넣고 싶은 검토는 이 파일로 옮긴다
+    - 주말 검토 기록(DB)은 읽지 않는다. 평가셋을 고정하려고, 넣고 싶은 검토는 이 파일로 옮긴다
     """
 
     def get(block: str, name: str) -> str:
