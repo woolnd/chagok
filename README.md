@@ -78,7 +78,7 @@ graph LR
 - **흐름**: LangGraph (검사에서 떨어지면 되돌아가고, 내 검토에서 멈춤)
 - **AI**: Claude Haiku 5.5 (생성 · 검사 · 채점), LangSmith (실행 기록)
 - **검색**: BM25(kiwi 형태소) + bge-m3 벡터(FAISS HNSW) → RRF → bge-reranker-v2-m3
-- **운영**: Neon(Postgres), GitHub Actions 예약 실행, Resend(메일)
+- **운영**: Neon(Postgres), GitHub Actions(cron-job.org가 평일 7:30에 깨움), Resend(메일)
 
 ## 실행
 
@@ -87,7 +87,7 @@ uv sync
 uv run --env-file .env python -m chagok.graph   # 주말: 문제 만들고 바로 검토 (a 승인 / r 반려 / s 나중에)
 ```
 
-평일 메일은 GitHub Actions가 알아서 보낸다. `.env` 설정과 운영 구조는 [docs/operations.md](docs/operations.md)
+평일 메일은 cron-job.org가 깨우는 GitHub Actions가 보낸다. `.env` 설정과 운영 구조는 [docs/operations.md](docs/operations.md)
 
 ## 더 보기
 

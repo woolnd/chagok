@@ -27,12 +27,11 @@ import chagok.generate
 import chagok.grade
 import chagok.retrieve
 import chagok.wiki
-from chagok.generate import Question
 from chagok.generate import EXAMPLES
 from chagok.grade import grade, load_labeled, pick_shots
 from chagok.ops import PRICES, record_run
 from chagok.search import first_hit_rank
-from chagok.store import ROOT, UNIT
+from chagok.store import ROOT
 from chagok.wiki import wiki_page
 
 REPORT = ROOT / "reports" / "experiments.md"
@@ -49,8 +48,6 @@ DEFAULTS = {
     "rerank_keep": 3,
     "ef_search": 64,
     "wiki_on": True,
-    "chunk_unit": UNIT,  # 조각 단위 (운영 값 = store.UNIT): "##" / "긴것만" / "###" (store.STORES 폴더, 먼저 python -m chagok.store 단위)
-    "rerank_split": False,  # True면 리랭커 한도를 넘는 조각을 나눠 읽기 (search.rerank)
 }
 
 
@@ -212,7 +209,7 @@ if __name__ == "__main__":
     from chagok.generate import EXAMPLES, load_examples
     from chagok.ops import Meter, summary
     from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, load_store, rerank, search
-    from chagok.store import EMBED_MODEL, STORES
+    from chagok.store import EMBED_MODEL
 
     # 1. API 없이: 설정 오타, 보고서 한 줄 모양
     tmp = Path(tempfile.mkdtemp())
@@ -235,16 +232,14 @@ if __name__ == "__main__":
         concepts = list(csv.DictReader(f))[:limit]
     print(f"{cfg['name']} · {cfg['changed']} · 개념 {len(concepts)}개")
 
-    store = STORES[cfg["chunk_unit"]]
-    assert (store / "chunks.json").exists(), f"먼저 적재: uv run python -m chagok.store {cfg['chunk_unit']}"
-    chunks, docs, index = load_store(store)
+    chunks, docs, index = load_store()
     index.hnsw.efSearch = cfg["ef_search"]
     kiwi, model = Kiwi(), SentenceTransformer(EMBED_MODEL)
     reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
 
     def find(query: str) -> list[dict]:
         found = search(query, kiwi, model, chunks, docs, index, k=cfg["top_k"])
-        return rerank(query, found, reranker, keep=cfg["rerank_keep"], split=cfg["rerank_split"])
+        return rerank(query, found, reranker, keep=cfg["rerank_keep"])
 
     # 3. 검색 점수
     search_result = search_scores(concepts, find)

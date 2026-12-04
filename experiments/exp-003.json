@@ -8,6 +8,5 @@
   "top_k": 10,
   "rerank_keep": 3,
   "ef_search": 64,
-  "wiki_on": true,
-  "chunk_unit": "긴것만"
+  "wiki_on": true
 }

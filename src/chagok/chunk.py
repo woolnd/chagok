@@ -7,8 +7,8 @@
       ▼
     [{id, text, file, page, date, topic, kind}, ...]
 
-규칙 (기획서 처음 값)
-    - 페이지(## 섹션) 하나 = 조각 하나
+규칙 (기획서 처음 값 → exp-004에서 바꿈)
+    - 소제목(###) 하나 = 조각 하나. ### 이 없는 페이지(## 섹션)는 통째로 하나 (처음 값은 페이지 하나 = 조각 하나)
     - 조각 맨 앞에 "노트 제목 · 배운 날짜 · 소제목"
     - 메타데이터: 파일명, 페이지 번호(필수), 배운 날짜, 주제, 성격(이론/실습/질문)
     - id: "파일명#제목 > 소제목" (평가셋 정답 표기와 같은 형식 → Recall@k 비교에 사용)
@@ -51,21 +51,15 @@ def make_chunk(note: dict, page: dict) -> dict:
     }
 
 
-def make_chunks(note: dict, unit: str = "##", too_long=None) -> list[dict]:
-    """노트 하나의 모든 페이지를 조각으로 만든다.
+def make_chunks(note: dict) -> list[dict]:
+    """노트 하나의 모든 페이지를 ### 소제목으로 나눠 조각으로 만든다.
 
-    - unit "##": 페이지(## 섹션) 하나 = 조각 하나 (처음 값)
-    - unit "###": 페이지를 ### 소제목으로 한 번 더 나눔. 도입 문단은 ## 소제목 그대로의 조각,
-      ### 소제목은 "## 소제목 > ### 소제목". heading만 합친 페이지를 make_chunk에 넘겨 id·머리말을 맞춤
-    - unit "긴것만": too_long(조각 글)이 True인 페이지만 ### 로 나누고 나머지는 ## 그대로
-      (too_long은 store.reranker_too_long: 리랭커 한도를 넘는지)
+    - 도입 문단은 ## 소제목 그대로의 조각, ### 소제목은 "## 소제목 > ### 소제목"
+    - heading만 합친 페이지를 make_chunk에 넘겨 id·머리말을 맞춤
+    - ##·긴 것만 ### 단위는 exp-000~004에서 비교하고 뺌 (reports/experiments.md)
     """
     chunks = []
     for page in note["pages"]:
-        whole = make_chunk(note, page)
-        if unit == "##" or (unit == "긴것만" and not too_long(whole["text"])):
-            chunks.append(whole)
-            continue
         for s in split_sections(page["text"]):
             heading = page["heading"] + (" > " + s["heading"] if s["heading"] else "")
             chunks.append(make_chunk(note, {"page": page["page"], "heading": heading, "text": s["text"]}))
@@ -81,9 +75,9 @@ if __name__ == "__main__":
     notes = [parse_note(p) for p in sorted((root / "raw").glob("*.md"))]
     chunks = [c for n in notes for c in make_chunks(n)]
 
-    # 페이지 하나 = 조각 하나, id 중복 없음
+    # 페이지마다 조각 하나 이상, id 중복 없음
     pages = sum(len(n["pages"]) for n in notes)
-    assert len(chunks) == pages, (len(chunks), pages)
+    assert len(chunks) >= pages, (len(chunks), pages)
     assert len({c["id"] for c in chunks}) == len(chunks)
 
     # 퍼셉트론 첫 조각의 id·머리말·메타데이터
@@ -92,11 +86,11 @@ if __name__ == "__main__":
     assert c["text"].startswith("퍼셉트론 | 2026-10-15 | 1. 퍼셉트론이란\n"), c["text"][:40]
     assert (c["page"], c["date"], c["topic"], c["kind"]) == (1, "2026-10-15", "퍼셉트론", "이론")
 
-    # 평가셋 정답마다 그 정답을 담은 조각이 있는지 (정답 = 조각 id 또는 그 아래 ### 소제목)
+    # 평가셋 정답마다 맞는 조각이 있는지 (정답 = 조각 id, 그 아래 소제목, 또는 그 위 ## 페이지. search.is_hit과 같음)
     ids = [c["id"] for c in chunks]
     with open(root / "eval" / "concepts.csv", encoding="utf-8") as f:
         answers = [a for row in csv.DictReader(f) for a in row["answers"].split(";")]
-    missing = [a for a in answers if not any(a == i or a.startswith(i + " > ") for i in ids)]
+    missing = [a for a in answers if not any(a == i or a.startswith(i + " > ") or i.startswith(a + " > ") for i in ids)]
     assert not missing, missing
 
     print(f"조각 {len(chunks)}개, 평가셋 정답 {len(answers)}개 모두 조각과 맞물림")
