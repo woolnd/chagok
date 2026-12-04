@@ -13,7 +13,7 @@
 
 규칙 (기획서 "실험 방법")
     - 한 번에 하나만 바꾸고, 바꿀 때마다 보고서 표에 한 줄
-    - 같은 조건: 평가셋(eval/concepts.csv 개념 55개 = 쉬운 c01~c30 + 어려운 c31~c55)·설정 파일 고정
+    - 같은 조건: 평가셋(eval/concepts.csv 개념 50개 = 쉬운 c01~c30 25개 + 어려운 c31~c55 25개)·설정 파일 고정
     - 랜덤 시드는 고정할 수 없음 (Haiku 5.5는 temperature를 바꿀 수 없음) → 기준선은 두 번 돌려 흔들림 폭을 본다
     - 보고서 양식: 실험 번호 | 바꾼 것 | 추정 승인율 | 달라진 다른 지표 | 문제당 비용 | 걸린 시간 | 결론
 """
@@ -28,7 +28,8 @@ import chagok.grade
 import chagok.retrieve
 import chagok.wiki
 from chagok.generate import Question
-from chagok.grade import grade
+from chagok.generate import EXAMPLES
+from chagok.grade import grade, load_labeled, pick_shots
 from chagok.ops import PRICES, record_run
 from chagok.search import first_hit_rank
 from chagok.store import ROOT, UNIT
@@ -125,9 +126,11 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter) -> list[dict]:
 
 
 def grade_made(results: list[dict], client) -> list:
-    """대기로 끝난(=만든) 문제마다 grade.grade → Grade 목록. 출처 조각은 results의 chunks를 그대로."""
+    """대기로 끝난(=만든) 문제마다 grade.grade → Grade 목록. 출처 조각은 results의 chunks를 그대로.
+    판정 예시는 eval/review_examples.md에서 같은 개념을 빼고 (grade.pick_shots)."""
+    labeled = load_labeled(EXAMPLES)
     return [
-        grade({"concept": r["concept"], **r["question"]}, r["chunks"], [], client)
+        grade({"concept": r["concept"], **r["question"]}, r["chunks"], [], client, pick_shots(labeled, r["concept"]))
         for r in results
         if r["result"] == "대기"
     ]
@@ -268,9 +271,10 @@ if __name__ == "__main__":
     print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items()}, ensure_ascii=False))
     print(line)
 
-    # 7. 쉬운 개념(c01~c30, exp-004까지의 평가셋) / 어려운 개념(c31~, #44에서 추가) 나눠 보기
+    # 7. 쉬운 개념(c01~c30, 처음 평가셋) / 어려운 개념(c31~, #44에서 추가) 나눠 보기. 줄 순서가 아니라 id 번호로
     made = [r for r in results if r["result"] == "대기"]
-    for name, group in (("쉬운 c01~c30", concepts[:30]), ("어려운 c31~", concepts[30:])):
+    easy = [c for c in concepts if int(c["id"][1:]) <= 30]
+    for name, group in (("쉬운 c01~c30", easy), ("어려운 c31~", [c for c in concepts if c not in easy])):
         names = {c["concept"] for c in group}
         mine = [g for r, g in zip(made, grades) if r["concept"] in names]
         if group:

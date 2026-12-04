@@ -136,7 +136,7 @@ def make_question(
 
 
 if __name__ == "__main__":
-    # 1. 내 판정과 맞는지: eval/review_examples.md 51개를 검사 AI에 돌려 근거·명확함 일치율
+    # 1. 내 판정과 맞는지: eval/review_examples.md 50개를 검사 AI에 돌려 근거·명확함 일치율
     # 2. 개념 몇 개로 make_question 돌려 보기
     # 실행: uv run --env-file .env python -m chagok.check [개념 ...]
     #       개념을 안 주면 eval/concepts.csv 앞 3개
@@ -162,7 +162,7 @@ if __name__ == "__main__":
     chunks, docs, index = load_store()
     client = anthropic.Anthropic()
 
-    # 1. 예시 51개: 출처 → 조각, 내 근거·명확함 판정과 비교
+    # 1. 예시 50개: 출처 → 조각, 내 근거·명확함 판정과 비교
     def get(block: str, name: str) -> str:
         return re.search(rf"^- {name}: (.*)", block, re.M).group(1).strip()
 

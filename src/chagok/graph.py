@@ -49,19 +49,14 @@ from chagok import db  # Neon 접속·표·LangGraph 저장소
 from chagok.check import MAX_RETRIES as CHECK_RETRIES
 from chagok.check import check, feedback
 from chagok.generate import Question, generate
+from chagok.grade import REASONS
 from chagok.ops import Meter, record_run, summary
 from chagok.retrieve import MAX_RETRIES as RETRIEVE_RETRIES
 from chagok.retrieve import judge
 from chagok.search import is_hit  # 조각 id 비교 (## ↔ ###)
 from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, note_of, wiki_page
 
-REJECT_REASONS = [
-    "근거 없음",
-    "애매함",
-    "너무 쉬움",
-    "중복",
-    "기타",
-]  # 기획서 반려 사유
+REJECT_REASONS = REASONS  # 내 반려 사유 = 판정 기준 이름 (평가셋 사유 칸과 같은 말)
 
 
 class State(TypedDict, total=False):
@@ -496,8 +491,9 @@ if __name__ == "__main__":
                 if pick.isdigit() and 1 <= int(pick) <= len(REJECT_REASONS)
                 else "기타"
             )
-            if reason == "기타":
-                reason = "기타: " + input("  자세히: ").strip()
+            detail = input("  한 줄: ").strip()  # 평가셋 사유 칸과 같은 모양 "난이도 — 수식 요구"
+            if detail:
+                reason = f"{reason} — {detail}"
         me.review(q["qid"], answer == "a", reason, graph, conn)
 
     approved = conn.execute(

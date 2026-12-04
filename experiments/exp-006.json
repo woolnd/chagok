@@ -1,0 +1,13 @@
+{
+  "name": "exp-006",
+  "changed": "채점 AI 맞춤 (#48: 기준 6줄, 승인/반려 둘, 판정 예시 13개) + 평가셋 50·50",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "chunk_unit": "###"
+}
