@@ -28,6 +28,7 @@ import psycopg  # Neon(Postgres) 연결 타입 (같은 개념의 지난 질문)
 from pydantic import BaseModel  # 출력 형식 (판정)
 
 from chagok.generate import MAX_TOKENS, format_chunks
+from chagok.wiki import key_points  # 채점 기준: 이 개념에서 꼭 물어야 할 것
 
 GRADE_MODEL = "claude-haiku-5-5"
 
@@ -41,7 +42,7 @@ REASONS = ["분명함", "개념", "난이도", "근거", "맞춤", "중복", "�
 # 판정 기준 (#48에서 확정, #54에서 다시 판정한 평가셋 55개에 맞춰 간결하게: 두 가지 묻기는 허용, 세부 사실·숫자는 난이도로 반려 (수식은 has_formula가 코드로 반려해서 뺌: 일치 0.85·0.85, 승인 맞힘 12/13) ("핵심 숫자는 괜찮음"은 AI가 0.25·0.5 같은 세부 숫자까지 넘겨서 뺌), 노트 속 표현은 분명함 한 줄로). 평가셋 안내문(eval/review_examples.md 맨 위)과 같은 글
 CRITERIA = """질문
 - 분명함: 한 번 읽고 무엇을 답할지 바로 떠오르는 질문 (반려: 돌려 말함, "~와 비교하여"·"~를 중심으로" 같은 조건이 겹침, 다른 것과 헷갈리는 이름)
-- 개념: [개념]의 기본(무엇이고 어떻게 동작하는지)을 묻는 질문 (반려: 다른 개념, 쓰이는 분야만, 질문이 답을 먼저 말함)
+- 개념: [개념]의 기본(무엇이고 어떻게 동작하는지)을 묻는 질문, [이 개념의 핵심 포인트] 중 하나 이상 (반려: 다른 개념, 핵심 포인트 밖의 세부, 쓰이는 분야만, 질문이 답을 먼저 말함)
 - 난이도: 기본만, 말로 1분 안에 (반려: 세부 사실·숫자, 어려운 세부 동작, 설명에 필요 없는 다른 개념 엮기)
 - 중복: 같은 개념의 지난 질문과 같은 내용이면 반려
 답안
@@ -202,11 +203,13 @@ def grade(
     previous: list[str],
     client: anthropic.Anthropic,
     shots: list[dict],
+    points: list[str],
 ) -> Grade:
     """문제 하나 → 채점 AI → Grade.
 
     - system=GRADE_SYSTEM
-    - user = [이 사람의 판정 예시] format_shots(shots) + [노트 조각] format_chunks(chunks)
+    - user = [이 사람의 판정 예시] format_shots(shots) + [이 개념의 핵심 포인트] points (wiki.key_points, 없으면 칸을 뺌)
+             + [노트 조각] format_chunks(chunks)
              + [같은 개념의 지난 질문] (없으면 "없음") + [문제] 개념·질문·모범 답안·채점 포인트
     - output_format=Grade, stop_reason 확인 (generate와 같음)
     - ponytail: Jev와 비교할 때는 이 함수와 같은 모양(Grade를 돌려줌)의 grade_jev를 하나 더 만든다
@@ -220,6 +223,8 @@ def grade(
         if USE_SHOTS and shots
         else ""
     )
+    if points:
+        user += "[이 개념의 핵심 포인트]\n" + "\n".join(f"- {p}" for p in points) + "\n\n"
     user += (
         f"[노트 조각]\n{format_chunks(chunks)}\n\n"
         f"[같은 개념의 지난 질문]\n{chr(10).join(f'- {q}' for q in previous) or '없음'}\n\n"
@@ -340,6 +345,7 @@ if __name__ == "__main__":
                 previous_questions(conn, it["concept"], it["question"]),
                 client,
                 shots,
+                key_points(it["concept"]),
             )
         )
 

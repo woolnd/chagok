@@ -30,6 +30,7 @@ import chagok.graph as graph_mod  # ask·focus_chunks (조각 묶음마다 실�
 import chagok.wiki
 from chagok.generate import EXAMPLES
 from chagok.grade import grade, load_labeled, pick_shots
+from chagok.wiki import key_points
 from chagok.ops import PRICES, record_run
 from chagok.search import first_hit_rank
 from chagok.store import ROOT
@@ -129,7 +130,7 @@ def grade_made(results: list[dict], client) -> list:
     판정 예시는 eval/review_examples.md에서 같은 개념을 빼고 (grade.pick_shots)."""
     labeled = load_labeled(EXAMPLES)
     return [
-        grade({"concept": r["concept"], **r["question"]}, r["chunks"], [], client, pick_shots(labeled, r["concept"]))
+        grade({"concept": r["concept"], **r["question"]}, r["chunks"], [], client, pick_shots(labeled, r["concept"]), key_points(r["concept"]))
         for r in results
         if r["result"] == "대기"
     ]
