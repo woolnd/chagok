@@ -92,10 +92,11 @@ def search_scores(concepts: list[dict], find) -> dict:
     }
 
 
-def run(cfg: dict, concepts: list[dict], graph, conn, meter) -> list[dict]:
+def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | None = None) -> list[dict]:
     """평가셋 개념마다 graph.ask로 돌린다 (generate_batch와 같지만 개념을 목차가 아니라 평가셋에서).
 
     - 개념 하나에서 조각 묶음마다 실행 하나 (thread = f"{cfg['name']}#{개념}", "#2", …). 실행마다 시간·호출 기록
+    - questions: 만든 문제("대기")가 이만큼 모이면 멈춤 (실험끼리 채점 수를 같게). None이면 개념 전부
     - 출력: 실행마다 [{"concept", "thread", "result", "question"(대기일 때 dict), "chunks"(근거 조각), "precision", "verdict"}, ...]
     """
     results = []
@@ -116,6 +117,8 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter) -> list[dict]:
                 "verdict": out.get("verdict"),
             })
             print(f"  {concept}: {result}", flush=True)
+            if questions and sum(r["result"] == "대기" for r in results) >= questions:
+                return results
             meter.calls.clear()
             start = time.time()
     return results
@@ -196,6 +199,7 @@ def append_report(line: str) -> None:
 if __name__ == "__main__":
     # 실행: uv run --env-file .env python -m chagok.experiment experiments/exp-000.json [--limit N]
     #       --limit N: 개념 N개만 빠르게 돌려 보기 (보고서에는 안 남김). 쉬운·어려운 개념이 섞이게 고르게 띄워서 고름
+    #       --questions N: 문제 N개가 모이면 멈춤 (보고서에는 안 남김). 쉬운·어려운 개념을 번갈아 매번 같은 순서로
     import csv
     import sys
     import tempfile
@@ -225,11 +229,15 @@ if __name__ == "__main__":
     # 2. 설정
     cfg = load_config(Path(sys.argv[1]))
     limit = int(sys.argv[sys.argv.index("--limit") + 1]) if "--limit" in sys.argv else None
+    questions = int(sys.argv[sys.argv.index("--questions") + 1]) if "--questions" in sys.argv else None
     apply(cfg)
     with open(ROOT / "eval" / "concepts.csv", encoding="utf-8") as f:
         concepts = list(csv.DictReader(f))
     if limit:
         concepts = concepts[:: max(1, len(concepts) // limit)][:limit]
+    elif questions:  # 쉬운(앞 절반)·어려운(뒤 절반) 번갈아
+        half = len(concepts) // 2
+        concepts = [c for pair in zip(concepts[:half], concepts[half:]) for c in pair] + concepts[2 * half:]
     print(f"{cfg['name']} · {cfg['changed']} · 개념 {len(concepts)}개")
 
     chunks, docs, index = load_store()
@@ -255,7 +263,7 @@ if __name__ == "__main__":
     meter = Meter(anthropic.Anthropic())
     graph = graph_mod.build_graph(find, load_examples(EXAMPLES), meter, conn, test=True,
                                   candidates=lambda c: chagok.wiki.source_chunks(c, chunks))  # 위키를 끄면 [] → 검색만
-    results = run(cfg, concepts, graph, conn, meter)
+    results = run(cfg, concepts, graph, conn, meter, questions)
 
     # 5. 채점 (채점 비용은 문제 만드는 비용이 아니라서 따로 client)
     grades = grade_made(results, anthropic.Anthropic())
@@ -283,6 +291,6 @@ if __name__ == "__main__":
         if g.decision != "승인":
             print(f"\n[반려] {r['concept']}\n  질문: {r['question']['question']}\n  이유: {g.reason}")
 
-    if limit is None:
+    if limit is None and questions is None:
         append_report(line)
         print(f"→ {REPORT.relative_to(ROOT)}에 추가")
