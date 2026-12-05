@@ -1,0 +1,12 @@
+{
+  "name": "exp-014",
+  "changed": "검사 지시문 수정 (#54: 받는 사람 상황, 근거는 인용 먼저·노트에 없는 내용 탈락, 명확함은 노트 속 표현·여러 방향 탈락)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}
