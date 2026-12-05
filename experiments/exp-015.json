@@ -1,0 +1,12 @@
+{
+  "name": "exp-015",
+  "changed": "#54 끝 (생성·검사·채점 지시문 정리 + 수식은 코드로 반려 + 채점에 위키 핵심 포인트)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}
