@@ -310,8 +310,22 @@ def wiki_page(name: str) -> str:
     return load_page(name)
 
 
+def key_points(name: str) -> list[str]:
+    """채점 기준용 핵심 포인트 줄들 (기획서: 핵심 포인트 = 이 문제에서 꼭 물어야 할 것).
+    위키를 껐거나 페이지가 없으면 [] → 채점에 이 칸을 안 넣는다"""
+    page = wiki_page(name)
+    if page == "":
+        return []
+
+    return [
+        s.removeprefix("- ")
+        for s in page.split("## 핵심 포인트\n")[1].split("\n\n")[0].splitlines()
+        if s.strip()
+    ]
+
+
 def source_chunks(name: str, chunks: list[dict]) -> list[dict]:
-    """질문 후보 조각: 위키 출처 조각 + 같은 노트의 앞뒤 조각 하나씩 (노트 순서 그대로). 판단 AI가 이걸로 질문 묶음을 정한다.
+    """질문 후보 조각: 위키 출처 조각 + 같은 노트의 앞뒤 조각 하나씩 (노트 순서 그대로). 판단 AI가 이걸로 조각 묶음을 정한다.
 
     - 출처가 ## 절이면 그 아래 ### 조각 전부 (is_hit)
     - 위키를 껐거나(WIKI_ON) 페이지가 없으면 [] → 부른 쪽이 검색(상위 3개)으로
@@ -320,7 +334,12 @@ def source_chunks(name: str, chunks: list[dict]) -> list[dict]:
         return []
     src = page_sources(name)
     core = {n for n, c in enumerate(chunks) if is_hit(c["id"], src)}
-    near = {m for n in core for m in (n - 1, n + 1) if 0 <= m < len(chunks) and chunks[m]["file"] == chunks[n]["file"]}
+    near = {
+        m
+        for n in core
+        for m in (n - 1, n + 1)
+        if 0 <= m < len(chunks) and chunks[m]["file"] == chunks[n]["file"]
+    }
     return [chunks[n] for n in sorted(core | near)]
 
 
@@ -340,16 +359,24 @@ def note_of(name: str) -> str:
 
 def page_sources(name: str) -> list[str]:
     """개념 페이지의 출처 id 목록 (출처는 페이지 맨 끝 절)."""
-    return [s.removeprefix("- ") for s in load_page(name).split("## 출처\n")[1].splitlines() if s.strip()]
+    return [
+        s.removeprefix("- ")
+        for s in load_page(name).split("## 출처\n")[1].splitlines()
+        if s.strip()
+    ]
 
 
 def add_sources(name: str, ids: list[str]) -> None:
     """출처 끝에 조각 id를 더한다. 정의·핵심 포인트·관련 개념은 그대로."""
     text = load_page(name).rstrip("\n")
-    page_path(name).write_text(text + "".join(f"\n- {i}" for i in ids) + "\n", encoding="utf-8")
+    page_path(name).write_text(
+        text + "".join(f"\n- {i}" for i in ids) + "\n", encoding="utf-8"
+    )
 
 
-def fill_sources(name: str, found: list[dict], client: anthropic.Anthropic) -> list[str]:
+def fill_sources(
+    name: str, found: list[dict], client: anthropic.Anthropic
+) -> list[str]:
     """개념 하나: 검색 조각(found) 중 AI가 "[개념]에 대한 조각"을 고르고, 지금 출처에 없는 것만 더한다. 더한 id를 돌려준다.
 
     - AI가 id를 줄여 쓰면 마지막 소제목이 같은 검색 조각으로 맞춘다
@@ -359,7 +386,12 @@ def fill_sources(name: str, found: list[dict], client: anthropic.Anthropic) -> l
         model=WIKI_MODEL,
         max_tokens=MAX_TOKENS,
         system=FILL_SYSTEM,
-        messages=[{"role": "user", "content": f"[개념]\n{name}\n\n[노트 조각]\n{format_chunks(found)}"}],
+        messages=[
+            {
+                "role": "user",
+                "content": f"[개념]\n{name}\n\n[노트 조각]\n{format_chunks(found)}",
+            }
+        ],
         output_format=Picked,
     )
     if response.stop_reason in ("refusal", "max_tokens"):
@@ -367,7 +399,10 @@ def fill_sources(name: str, found: list[dict], client: anthropic.Anthropic) -> l
 
     ids = [c["id"] for c in found]
     tail = {i.split(" > ")[-1]: i for i in ids}
-    picked = [i if i in ids else tail.get(i.split(" > ")[-1].strip()) for i in response.parsed_output.ids]
+    picked = [
+        i if i in ids else tail.get(i.split(" > ")[-1].strip())
+        for i in response.parsed_output.ids
+    ]
     old = page_sources(name)
     new = [i for i in dict.fromkeys(p for p in picked if p) if not is_hit(i, old)]
     if new:
@@ -386,14 +421,22 @@ def save_graph(path: Path = ROOT / "docs" / "graph.json") -> None:
     for name in names:
         text = load_page(name)
         first = text.split("## 출처\n")[1].split("\n")[0]
-        nodes.append({"id": name, "note": first.partition("#")[2].partition(" > ")[0],
-                      "file": f"wiki/{page_path(name).name}"})
+        nodes.append(
+            {
+                "id": name,
+                "note": first.partition("#")[2].partition(" > ")[0],
+                "file": f"wiki/{page_path(name).name}",
+            }
+        )
         for r in re.findall(r"\[\[(.+?)\]\]", text):
             pair = tuple(sorted((name, r)))
             if r in names and r != name and pair not in seen:
                 seen.add(pair)
                 links.append({"source": name, "target": r})
-    path.write_text(json.dumps({"nodes": nodes, "links": links}, ensure_ascii=False), encoding="utf-8")
+    path.write_text(
+        json.dumps({"nodes": nodes, "links": links}, ensure_ascii=False),
+        encoding="utf-8",
+    )
 
 
 def load_index() -> dict[str, str]:
@@ -536,22 +579,59 @@ if __name__ == "__main__":
     # 출처 채우기 (AI 응답을 가짜로): 이미 있는 절 아래 조각은 안 더함, 줄여 쓴 id는 맞춤, 없는 id는 버림
     from types import SimpleNamespace
 
-    save_page(Concept(name="RAG", sources=["b.md#B > 7. 왜 GPT인가"]), Page(definition="d", points=["p"], related=[]))
-    found = [{"id": "b.md#B > 7. 왜 GPT인가 > RAG 언급", "text": ""}, {"id": "a.md#A > 3. RAG > RAG의 개념", "text": ""},
-             {"id": "a.md#A > 4. 파이프라인 > (6) 검색", "text": ""}]
-    picked = ["b.md#B > 7. 왜 GPT인가 > RAG 언급", "a.md#A > 3. RAG > RAG의 개념", "(6) 검색", "없는 조각"]
-    fake_fill = SimpleNamespace(messages=SimpleNamespace(parse=lambda **_: SimpleNamespace(
-        stop_reason="end_turn", parsed_output=Picked(ids=picked))))
-    assert fill_sources("RAG", found, fake_fill) == ["a.md#A > 3. RAG > RAG의 개념", "a.md#A > 4. 파이프라인 > (6) 검색"]
-    assert page_sources("RAG") == ["b.md#B > 7. 왜 GPT인가", "a.md#A > 3. RAG > RAG의 개념", "a.md#A > 4. 파이프라인 > (6) 검색"]
-    assert "## 정의\nd" in load_page("RAG") and fill_sources("RAG", found, fake_fill) == []  # 두 번 돌려도 그대로
+    save_page(
+        Concept(name="RAG", sources=["b.md#B > 7. 왜 GPT인가"]),
+        Page(definition="d", points=["p"], related=[]),
+    )
+    found = [
+        {"id": "b.md#B > 7. 왜 GPT인가 > RAG 언급", "text": ""},
+        {"id": "a.md#A > 3. RAG > RAG의 개념", "text": ""},
+        {"id": "a.md#A > 4. 파이프라인 > (6) 검색", "text": ""},
+    ]
+    picked = [
+        "b.md#B > 7. 왜 GPT인가 > RAG 언급",
+        "a.md#A > 3. RAG > RAG의 개념",
+        "(6) 검색",
+        "없는 조각",
+    ]
+    fake_fill = SimpleNamespace(
+        messages=SimpleNamespace(
+            parse=lambda **_: SimpleNamespace(
+                stop_reason="end_turn", parsed_output=Picked(ids=picked)
+            )
+        )
+    )
+    assert fill_sources("RAG", found, fake_fill) == [
+        "a.md#A > 3. RAG > RAG의 개념",
+        "a.md#A > 4. 파이프라인 > (6) 검색",
+    ]
+    assert page_sources("RAG") == [
+        "b.md#B > 7. 왜 GPT인가",
+        "a.md#A > 3. RAG > RAG의 개념",
+        "a.md#A > 4. 파이프라인 > (6) 검색",
+    ]
+    assert (
+        "## 정의\nd" in load_page("RAG") and fill_sources("RAG", found, fake_fill) == []
+    )  # 두 번 돌려도 그대로
 
     # 질문 후보: 출처 조각(## 출처면 그 아래 ###) + 같은 노트 앞뒤 하나씩, 다른 노트는 안 넘어감
-    notes = [("a.md", "a.md#A > 2. 앞"), ("a.md", "a.md#A > 3. RAG > RAG의 개념"), ("a.md", "a.md#A > 3. RAG > RAG의 장점"),
-             ("a.md", "a.md#A > 4. 파이프라인 > (6) 검색"), ("a.md", "a.md#A > 5. 뒤"), ("a.md", "a.md#A > 6. 먼 뒤"),
-             ("b.md", "b.md#B > 6. 앞"), ("b.md", "b.md#B > 7. 왜 GPT인가 > RAG 언급"), ("c.md", "c.md#C > 1. 다른 노트")]
-    pool = [c["id"] for c in source_chunks("RAG", [{"file": f, "id": i} for f, i in notes])]
-    assert pool == [i for _, i in notes if i not in ("a.md#A > 6. 먼 뒤", "c.md#C > 1. 다른 노트")], pool
+    notes = [
+        ("a.md", "a.md#A > 2. 앞"),
+        ("a.md", "a.md#A > 3. RAG > RAG의 개념"),
+        ("a.md", "a.md#A > 3. RAG > RAG의 장점"),
+        ("a.md", "a.md#A > 4. 파이프라인 > (6) 검색"),
+        ("a.md", "a.md#A > 5. 뒤"),
+        ("a.md", "a.md#A > 6. 먼 뒤"),
+        ("b.md", "b.md#B > 6. 앞"),
+        ("b.md", "b.md#B > 7. 왜 GPT인가 > RAG 언급"),
+        ("c.md", "c.md#C > 1. 다른 노트"),
+    ]
+    pool = [
+        c["id"] for c in source_chunks("RAG", [{"file": f, "id": i} for f, i in notes])
+    ]
+    assert pool == [
+        i for _, i in notes if i not in ("a.md#A > 6. 먼 뒤", "c.md#C > 1. 다른 노트")
+    ], pool
     WIKI, INDEX = real_wiki, real_index
 
     # 정리 적용 (AI 응답을 가짜로): 합치기, 없는 대상이면 무시, 순환은 그대로
@@ -600,14 +680,33 @@ if __name__ == "__main__":
         reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
         client = anthropic.Anthropic()
         index = load_index()
-        names = sys.argv[sys.argv.index("--fill") + 1:] or [n for n in index if index[n] != SKIP]
-        one_before = sum(len({s.split("#")[0] for s in page_sources(n)}) == 1 for n in index)
+        names = sys.argv[sys.argv.index("--fill") + 1 :] or [
+            n for n in index if index[n] != SKIP
+        ]
+        one_before = sum(
+            len({s.split("#")[0] for s in page_sources(n)}) == 1 for n in index
+        )
         for n, name in enumerate(names, start=1):
-            found = rerank(name, search(name, kiwi, model, chunks, docs, faiss_index), reranker, keep=10)
+            found = rerank(
+                name,
+                search(name, kiwi, model, chunks, docs, faiss_index),
+                reranker,
+                keep=10,
+            )
             new = fill_sources(name, found, client)
-            print(f"[{n}/{len(names)}] {name}: +{len(new)} " + ", ".join(i.split("#")[0][11:-3] + " " + i.split(" > ")[-1] for i in new), flush=True)
-        one_after = sum(len({s.split("#")[0] for s in page_sources(n)}) == 1 for n in index)
-        print(f"출처 노트가 1개뿐인 개념 {one_before} → {one_after} (전체 {len(index)})")
+            print(
+                f"[{n}/{len(names)}] {name}: +{len(new)} "
+                + ", ".join(
+                    i.split("#")[0][11:-3] + " " + i.split(" > ")[-1] for i in new
+                ),
+                flush=True,
+            )
+        one_after = sum(
+            len({s.split("#")[0] for s in page_sources(n)}) == 1 for n in index
+        )
+        print(
+            f"출처 노트가 1개뿐인 개념 {one_before} → {one_after} (전체 {len(index)})"
+        )
         sys.exit(0)
     done = {
         s.split("#")[0]
@@ -625,7 +724,10 @@ if __name__ == "__main__":
         assert text.startswith(f"# {name}\n"), name
         sources = text.split("## 출처\n")[1].split("\n")
         # ## 때 만든 페이지의 출처(페이지 id)는 ### 조각의 위 단계라 is_hit으로
-        assert all(any(is_hit(i, [s[2:]]) for i in ids) for s in sources if s), (name, sources)
+        assert all(any(is_hit(i, [s[2:]]) for i in ids) for s in sources if s), (
+            name,
+            sources,
+        )
         related = (
             text.split("## 관련 개념\n")[1].split("\n## 출처")[0].strip().split("\n")
         )

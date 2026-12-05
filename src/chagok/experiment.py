@@ -26,10 +26,11 @@ import chagok.check
 import chagok.generate
 import chagok.grade
 import chagok.retrieve
-import chagok.graph as graph_mod  # ask·focus_chunks (질문 묶음마다 실행)
+import chagok.graph as graph_mod  # ask·focus_chunks (조각 묶음마다 실행)
 import chagok.wiki
 from chagok.generate import EXAMPLES
 from chagok.grade import grade, load_labeled, pick_shots
+from chagok.wiki import key_points
 from chagok.ops import PRICES, record_run
 from chagok.search import first_hit_rank
 from chagok.store import ROOT
@@ -92,10 +93,11 @@ def search_scores(concepts: list[dict], find) -> dict:
     }
 
 
-def run(cfg: dict, concepts: list[dict], graph, conn, meter) -> list[dict]:
+def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | None = None) -> list[dict]:
     """평가셋 개념마다 graph.ask로 돌린다 (generate_batch와 같지만 개념을 목차가 아니라 평가셋에서).
 
-    - 개념 하나에서 질문 묶음마다 실행 하나 (thread = f"{cfg['name']}#{개념}", "#2", …). 실행마다 시간·호출 기록
+    - 개념 하나에서 조각 묶음마다 실행 하나 (thread = f"{cfg['name']}#{개념}", "#2", …). 실행마다 시간·호출 기록
+    - questions: 만든 문제("대기")가 이만큼 모이면 멈춤 (실험끼리 채점 수를 같게). None이면 개념 전부
     - 출력: 실행마다 [{"concept", "thread", "result", "question"(대기일 때 dict), "chunks"(근거 조각), "precision", "verdict"}, ...]
     """
     results = []
@@ -111,11 +113,13 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter) -> list[dict]:
                 "thread": thread,
                 "result": result,
                 "question": out.get("question") if result == "대기" else None,
-                "chunks": graph_mod.focus_chunks(out) if out.get("groups") else out.get("chunks", []),  # 채점에 넘길 근거 조각
+                "chunks": graph_mod.focus_chunks(out) if out.get("bundles") else out.get("chunks", []),  # 채점에 넘길 근거 조각
                 "precision": out.get("precision"),  # 첫 실행에만 있음 (다음 묶음은 판단을 다시 안 함)
                 "verdict": out.get("verdict"),
             })
             print(f"  {concept}: {result}", flush=True)
+            if questions and sum(r["result"] == "대기" for r in results) >= questions:
+                return results
             meter.calls.clear()
             start = time.time()
     return results
@@ -126,7 +130,7 @@ def grade_made(results: list[dict], client) -> list:
     판정 예시는 eval/review_examples.md에서 같은 개념을 빼고 (grade.pick_shots)."""
     labeled = load_labeled(EXAMPLES)
     return [
-        grade({"concept": r["concept"], **r["question"]}, r["chunks"], [], client, pick_shots(labeled, r["concept"]))
+        grade({"concept": r["concept"], **r["question"]}, r["chunks"], [], client, pick_shots(labeled, r["concept"]), key_points(r["concept"]))
         for r in results
         if r["result"] == "대기"
     ]
@@ -196,6 +200,7 @@ def append_report(line: str) -> None:
 if __name__ == "__main__":
     # 실행: uv run --env-file .env python -m chagok.experiment experiments/exp-000.json [--limit N]
     #       --limit N: 개념 N개만 빠르게 돌려 보기 (보고서에는 안 남김). 쉬운·어려운 개념이 섞이게 고르게 띄워서 고름
+    #       --questions N: 문제 N개가 모이면 멈춤 (보고서에는 안 남김). 쉬운·어려운 개념을 번갈아 매번 같은 순서로
     import csv
     import sys
     import tempfile
@@ -225,11 +230,15 @@ if __name__ == "__main__":
     # 2. 설정
     cfg = load_config(Path(sys.argv[1]))
     limit = int(sys.argv[sys.argv.index("--limit") + 1]) if "--limit" in sys.argv else None
+    questions = int(sys.argv[sys.argv.index("--questions") + 1]) if "--questions" in sys.argv else None
     apply(cfg)
     with open(ROOT / "eval" / "concepts.csv", encoding="utf-8") as f:
         concepts = list(csv.DictReader(f))
     if limit:
         concepts = concepts[:: max(1, len(concepts) // limit)][:limit]
+    elif questions:  # 쉬운(앞 절반)·어려운(뒤 절반) 번갈아
+        half = len(concepts) // 2
+        concepts = [c for pair in zip(concepts[:half], concepts[half:]) for c in pair] + concepts[2 * half:]
     print(f"{cfg['name']} · {cfg['changed']} · 개념 {len(concepts)}개")
 
     chunks, docs, index = load_store()
@@ -255,7 +264,7 @@ if __name__ == "__main__":
     meter = Meter(anthropic.Anthropic())
     graph = graph_mod.build_graph(find, load_examples(EXAMPLES), meter, conn, test=True,
                                   candidates=lambda c: chagok.wiki.source_chunks(c, chunks))  # 위키를 끄면 [] → 검색만
-    results = run(cfg, concepts, graph, conn, meter)
+    results = run(cfg, concepts, graph, conn, meter, questions)
 
     # 5. 채점 (채점 비용은 문제 만드는 비용이 아니라서 따로 client)
     grades = grade_made(results, anthropic.Anthropic())
@@ -278,6 +287,11 @@ if __name__ == "__main__":
             sr = search_scores(group, find)
             print(f"{name}: 추정 승인율 {sum(g.decision == '승인' for g in mine)}/{len(mine)} · R@1 {sr['recall@1']:.2f} · MRR {sr['mrr']:.3f}")
 
-    if limit is None:
+    # 8. 반려된 문제와 이유 (지시문을 바꾸기 전·후로 반려 이유가 달라졌는지 보려고)
+    for r, g in zip(made, grades):
+        if g.decision != "승인":
+            print(f"\n[반려] {r['concept']}\n  질문: {r['question']['question']}\n  이유: {g.reason}")
+
+    if limit is None and questions is None:
         append_report(line)
         print(f"→ {REPORT.relative_to(ROOT)}에 추가")

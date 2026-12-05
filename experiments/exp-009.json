@@ -1,0 +1,12 @@
+{
+  "name": "exp-009",
+  "changed": "생성 지시문에 큰 그림 줄 추가 (#54: 무엇인지·어떻게 동작하는지·왜 필요한지, 세부·다른 개념 빼기)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}

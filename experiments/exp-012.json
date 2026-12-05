@@ -1,0 +1,12 @@
+{
+  "name": "exp-012",
+  "changed": "질문을 기초 이론 한 종류로 (생성 제로샷, 채점 예시 켬) (#54)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}
