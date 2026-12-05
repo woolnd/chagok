@@ -1,0 +1,12 @@
+{
+  "name": "exp-010",
+  "changed": "질문 종류 셋(동작·이유·비교)을 생성 지시문과 채점 기준에 (#54)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}

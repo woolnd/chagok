@@ -1,0 +1,12 @@
+{
+  "name": "exp-013",
+  "changed": "생성 지시문 수정 (#54: 받는 사람 상황, 질문·답안·채점 포인트 규칙, 수식 없음, 승인 예시 참고). 검사는 예전 지시문",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}

@@ -1,0 +1,12 @@
+{
+  "name": "exp-011",
+  "changed": "제로샷: 생성 예시·판정 예시 빼고 질문 종류 모양을 지시 (#54)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}

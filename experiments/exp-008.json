@@ -1,0 +1,12 @@
+{
+  "name": "exp-008",
+  "changed": "생성 지시문을 판정 기준에 맞춤 (#54: 근거·범위 1분·수식 숫자 없음·노트 속 지칭 없음·분명함)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}

@@ -38,28 +38,31 @@ Decision = Literal["승인", "반려"]
 # 내 반려 사유 = 판정 기준 이름 (평가셋 사유 칸 "난이도 — 수식 요구", 주말 검토 메뉴 graph.REJECT_REASONS)
 REASONS = ["분명함", "개념", "난이도", "근거", "맞춤", "중복", "기타"]
 
-# 판정 기준 (#48에서 확정). 평가셋 안내문(eval/review_examples.md 맨 위)과 같은 글
+# 판정 기준 (#48에서 확정, #54에서 다시 판정한 평가셋 55개에 맞춰 간결하게: 두 가지 묻기·숫자는 허용, 수식·어려운 세부는 반려). 평가셋 안내문(eval/review_examples.md 맨 위)과 같은 글
 CRITERIA = """질문
-- 분명함: 답할 내용이 분명한 질문 (반려: "아는 대로", "모델 2")
-- 개념: [개념]이나 그 구성 요소를 묻는 질문 (반려: 다른 개념, 쓰이는 분야만, 질문 속 정의)
-- 난이도: 말로 1분 안에 답할 수 있는 질문, 쉽고 어려움은 다양하게 (반려: 질문·답안의 수식, 값 하나, 세부 숫자, 너무 넓은 범위, 설명에 필요 없는 다른 개념 엮기)
+- 분명함: 짧고 쉽게 읽히는 질문 (반려: 길거나 돌려 말함, "모델 2" 같은 노트 속 지칭, 다른 것과 헷갈리는 이름)
+- 개념: [개념]의 기본(무엇이고 어떻게 동작하는지)을 묻는 질문 (반려: 다른 개념, 쓰이는 분야만, 세부 사실, 질문이 답을 먼저 말함)
+- 난이도: 기본만, 말로 1분 안에 (반려: 질문이나 모범 답안에 수식·식 속 기호, 세부 숫자, 어려운 세부 동작)
+- 중복: 같은 개념의 지난 질문과 같은 내용이면 반려
 답안
-- 근거: 노트에 있는 내용만 쓴 답
-- 맞춤: 묻는 것에 딱 맞는 답 (반려: 빠진 이유, "뒤의" 같은 노트 순서 표현)"""
+- 근거: 노트와 같은 내용만 (반려: 노트에 없거나 노트와 다른 내용)
+- 맞춤: 묻는 것의 핵심을 먼저, 빠짐없이 (반려: 핵심이 빠지거나 뒤에 묻힘, "뒤의" 같은 노트 순서 표현)"""
 
 # 채점 지시문: 기준 + 내 판정 예시. 생성·검사 지시문과 따로 둔다
-GRADE_SYSTEM = f"""너는 복습 문제를 주말에 검토하는 사람을 대신해 판정하는 채점자다.
-이 사람은 문제를 출근길에 메일로 받아 머릿속으로 1분 안에 답한다.
-아래 기준에 하나라도 걸리면 반려, 아니면 승인한다.
+GRADE_SYSTEM = f"""너는 복습 문제를 대신 검토하는 채점자다.
+문제를 받는 사람은 출근길에 메일로 받아, 노트 없이 머릿속으로 1분 안에 답한다.
+그 사람이 고치지 않고 바로 승인할 문제인지 판정한다. 아래 기준에 하나라도 걸리면 반려, 아니면 승인한다.
 
 {CRITERIA}
 
-[이 사람의 판정 예시]를 보고 같은 기준으로 판정한다.
-확신도는 0~1. 판정이 분명하면 높게, 망설여지면 낮게 준다. 이유는 한두 문장으로 쓴다."""
+[이 사람의 판정 예시]와 같은 기준으로 판정한다.
+확신도는 0~1. 판정이 분명하면 높게, 망설여지면 낮게 준다.
+이유는 어떤 기준에 걸렸는지 한두 문장으로 쓴다."""
 
 # 판정 예시로 보여 줄 문제 (eval/review_examples.md id): 승인 셋 + 기준 이름마다 반려 하나 이상
 # 채점하는 문제와 같은 개념은 빼고 보여 준다 (pick_shots). 반려 전부(25개)를 넣으면 0.73으로 오히려 낮음 (승인한 문제까지 반려)
-SHOT_IDS = ["r01", "r27", "r41", "r02", "r09", "r49", "r03", "r38", "r12", "r05", "r46", "r43", "r34"]
+USE_SHOTS = True  # 판정 예시를 보여 줄지 (#54: 빼면 일치 0.82 → 0.71이라 켜 둠)
+SHOT_IDS = ["r18", "r08", "r49", "r13", "r48", "r34", "r44", "r05", "r46", "r42", "r20", "r23", "r35"]  # #54 다시 판정 후: 승인 셋 + 분명함·개념·난이도·근거·맞춤 반려 (중복은 평가셋 지난 질문을 못 봐서 뺌)
 
 
 class Grade(BaseModel):
@@ -161,8 +164,8 @@ def grade(
     - output_format=Grade, stop_reason 확인 (generate와 같음)
     - ponytail: Jev와 비교할 때는 이 함수와 같은 모양(Grade를 돌려줌)의 grade_jev를 하나 더 만든다
     """
-    user = (
-        f"[이 사람의 판정 예시]\n{format_shots(shots)}\n\n"
+    user = f"[이 사람의 판정 예시]\n{format_shots(shots)}\n\n" if USE_SHOTS and shots else ""
+    user += (
         f"[노트 조각]\n{format_chunks(chunks)}\n\n"
         f"[같은 개념의 지난 질문]\n{chr(10).join(f'- {q}' for q in previous) or '없음'}\n\n"
         f"[문제]\n"
@@ -231,9 +234,9 @@ if __name__ == "__main__":
     labels = [{"concept": c, "label": l} for c, l in zip("abcd", ["승인", "근거 없음", "수식", "승인"])]
     r = agreement(labels, fake)
     assert (r["approve"], r["my_rate"], r["ai_rate"]) == (0.75, 0.5, 0.25), r
-    shot_pool = [{"id": "r01", "concept": "퍼셉트론", "label": "승인"}, {"id": "r02", "concept": "XOR 게이트", "label": "근거 없음"},
+    shot_pool = [{"id": "r18", "concept": "퍼셉트론", "label": "승인"}, {"id": "r20", "concept": "드롭아웃", "label": "근거"},
                  {"id": "r99", "concept": "x", "label": "승인"}, {"id": "r98", "concept": "퍼셉트론", "label": "수식"}]
-    assert [s["id"] for s in pick_shots(shot_pool, "퍼셉트론")] == ["r02"]  # 같은 개념·SHOT_IDS 밖은 빠짐
+    assert [s["id"] for s in pick_shots(shot_pool, "퍼셉트론")] == ["r20"]  # 같은 개념·SHOT_IDS 밖은 빠짐
 
     # 2. 내가 판정한 문제를 채점 AI에 돌린다
     chunks, _, _ = load_store()
@@ -251,7 +254,7 @@ if __name__ == "__main__":
     r = agreement(items, grades)
     n = len(items)
     print(f"내가 판정한 문제 {n}개 (eval/review_examples.md)")
-    print(f"승인/반려 일치 {r['approve']:.2f} (판정 예시 {len(SHOT_IDS)}개, 같은 개념은 빼고)")
+    print(f"승인/반려 일치 {r['approve']:.2f} (판정 예시 {len(SHOT_IDS) if USE_SHOTS else 0}개, 같은 개념은 빼고)")
     print(f"내 승인율 {r['my_rate']:.2f}  추정 승인율 {r['ai_rate']:.2f}")
     right = [g.confidence for it, g in zip(items, grades) if (it["label"] == "승인") == (g.decision == "승인")]
     wrong = [g.confidence for it, g in zip(items, grades) if (it["label"] == "승인") != (g.decision == "승인")]
