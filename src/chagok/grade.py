@@ -207,7 +207,9 @@ def agreement(items: list[dict], grades: list[Grade]) -> dict:
         "approve": 승인/반려가 맞은 비율,
         "my_rate": 내 승인율, "ai_rate": 추정 승인율,
         "misses": [(개념, 내 판정(반려면 사유), AI 판정, 확신도, AI 이유), ...] 승인/반려가 다른 것만,
+        "approve_hit": (AI도 승인한 수, 내가 승인한 수), "reject_hit": (AI도 반려한 수, 내가 반려한 수),
     }
+    승인이 적어(13/55) 무조건 반려해도 일치 0.76 → 승인·반려 맞힘을 따로 본다
     """
     pairs = list(zip(items, grades))
     n = len(pairs)
@@ -223,6 +225,8 @@ def agreement(items: list[dict], grades: list[Grade]) -> dict:
         "my_rate": sum(it["label"] == "승인" for it, _ in pairs) / n,
         "ai_rate": approval_rate(grades),
         "misses": misses,
+        "approve_hit": (sum(it["label"] == "승인" and g.decision == "승인" for it, g in pairs), sum(it["label"] == "승인" for it, _ in pairs)),
+        "reject_hit": (sum(it["label"] != "승인" and g.decision == "반려" for it, g in pairs), sum(it["label"] != "승인" for it, _ in pairs)),
     }
 
 
@@ -243,6 +247,7 @@ if __name__ == "__main__":
     labels = [{"concept": c, "label": l} for c, l in zip("abcd", ["승인", "근거 없음", "수식", "승인"])]
     r = agreement(labels, fake)
     assert (r["approve"], r["my_rate"], r["ai_rate"]) == (0.75, 0.5, 0.25), r
+    assert (r["approve_hit"], r["reject_hit"]) == ((1, 2), (2, 2)), r
     shot_pool = [{"id": "r18", "concept": "퍼셉트론", "label": "승인"}, {"id": "r20", "concept": "드롭아웃", "label": "근거"},
                  {"id": "r99", "concept": "x", "label": "승인"}, {"id": "r98", "concept": "퍼셉트론", "label": "수식"}]
     assert [s["id"] for s in pick_shots(shot_pool, "퍼셉트론")] == ["r20"]  # 같은 개념·SHOT_IDS 밖은 빠짐
@@ -264,6 +269,7 @@ if __name__ == "__main__":
     n = len(items)
     print(f"내가 판정한 문제 {n}개 (eval/review_examples.md)")
     print(f"승인/반려 일치 {r['approve']:.2f} (판정 예시 {len(SHOT_IDS) if USE_SHOTS else 0}개, 같은 개념은 빼고)")
+    print(f"승인 맞힘 {r['approve_hit'][0]}/{r['approve_hit'][1]}  반려 맞힘 {r['reject_hit'][0]}/{r['reject_hit'][1]}")
     print(f"내 승인율 {r['my_rate']:.2f}  추정 승인율 {r['ai_rate']:.2f}")
     right = [g.confidence for it, g in zip(items, grades) if (it["label"] == "승인") == (g.decision == "승인")]
     wrong = [g.confidence for it, g in zip(items, grades) if (it["label"] == "승인") != (g.decision == "승인")]
