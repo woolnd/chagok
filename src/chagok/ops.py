@@ -101,15 +101,12 @@ def record_run(
 
     - out: graph.invoke 결과 (State). search_tries·generate_tries가 없으면 0
     - calls: 이 실행 동안 meter.calls에 쌓인 것
-
-    TODO(#58): runs에 캐시 두 칸 더 넣기 (db.setup에 칸 추가가 먼저)
-      - INSERT 칸에 cache_write_tokens, cache_read_tokens 추가 → sum(c[3]), sum(c[4])
-      - input_tokens 칸은 지금처럼 캐시 안 된 입력만 (뜻을 바꾸지 않음, 지난 실험과 비교되게)
+    - input_tokens 칸은 캐시 안 된 입력만, 캐시 쓰기·읽기는 따로 (#58)
     """
     conn.execute(
         "INSERT INTO runs (thread, concept, result, search_tries, generate_tries, "
-        "calls, input_tokens, output_tokens, cost, seconds, created) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "calls, input_tokens, output_tokens, cost, seconds, created, cache_write_tokens, cache_read_tokens) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             thread,
             concept,
@@ -122,6 +119,8 @@ def record_run(
             cost(calls),
             seconds,
             date.today().isoformat(),
+            sum(c[3] for c in calls),  # 캐시 쓰기 합
+            sum(c[4] for c in calls),  # 캐시 읽기 합
         ),
     )
     conn.commit()
@@ -134,33 +133,32 @@ def summary(conn: psycopg.Connection, threads: list[str]) -> dict:
         "runs": 실행 수, "made": 결과가 "대기"인 수 (= 만든 문제 수),
         "cost_per_question": 전체 비용 ÷ 만든 문제 수 (실패한 실행 비용까지 문제에 나눠 얹음),
         "seconds_per_question": 전체 시간 ÷ 만든 문제 수,
-        "input_tokens_per_question": 전체 입력 토큰 ÷ 만든 문제 수,
+        "input_tokens_per_question": 전체 입력 토큰 (캐시 안 됨 + 쓰기 + 읽기) ÷ 만든 문제 수,
+        "cache_read_rate": 캐시 읽기 ÷ 전체 입력 토큰 (0이면 캐시가 안 맞은 것),
         "regenerate_rate": 다시 만든 적 있는 실행 ÷ 생성까지 간 실행,
         "research_rate": 다시 찾은 적 있는 실행 ÷ 전체 실행,
     }
     - 만든 문제가 0개면 문제당 값은 None
-
-    TODO(#58): 캐시 지표 더하기
-      - SELECT에 cache_write_tokens, cache_read_tokens
-      - "input_tokens_per_question"은 세 칸 합(캐시 안 됨 + 쓰기 + 읽기) ÷ 만든 문제 수
-        → 캐싱 전 실험(입력 15,000~24,000)과 같은 뜻으로 비교됨
-      - "cache_read_rate": 캐시 읽기 합 ÷ 세 칸 합 (0이면 캐시가 안 맞은 것)
-      - experiment.report_line에 "캐시 읽음 0.xx"를 넣을지는 실험 단계에서
+    - 입력 토큰을 세 칸 합으로 둬야 캐싱 전 실험(15,000~24,000)과 같은 뜻으로 비교된다 (#58)
     """
     rows = conn.execute(
-        "SELECT result, search_tries, generate_tries, cost, seconds, input_tokens FROM runs WHERE thread = ANY(%s)",
+        "SELECT result, search_tries, generate_tries, cost, seconds, input_tokens, "
+        "COALESCE(cache_write_tokens, 0), COALESCE(cache_read_tokens, 0) "  # #58 전 줄은 NULL → 0
+        "FROM runs WHERE thread = ANY(%s)",
         (threads,),  # 리스트를 통째로 넘김
     ).fetchall()
 
     n = len(rows)
     made = sum(r[0] == "대기" for r in rows)
     generated = [r for r in rows if r[0] in ("대기", "버림")]  # 생성까지 간 실행
+    total_input = sum(r[5] + r[6] + r[7] for r in rows)  # 캐시 안 됨 + 쓰기 + 읽기
     return {
         "runs": n,
         "made": made,
         "cost_per_question": sum(r[3] for r in rows) / made if made else None,
         "seconds_per_question": sum(r[4] for r in rows) / made if made else None,
-        "input_tokens_per_question": sum(r[5] for r in rows) / made if made else None,
+        "input_tokens_per_question": total_input / made if made else None,
+        "cache_read_rate": sum(r[7] for r in rows) / total_input if total_input else None,
         "regenerate_rate": (
             sum(r[2] > 0 for r in generated) / len(generated) if generated else None
         ),
@@ -209,11 +207,6 @@ if __name__ == "__main__":
     meter2.messages.parse(model=H)
     assert meter2.calls == [(H, 3000, 400, 0, 0)]
 
-    # TODO(#58) 자체 시험
-    #   - cost: 캐시 읽기 1,000,000개 = 읽기 가격과 같은지, 캐시 0이면 지금 값(0.0005) 그대로인지
-    #   - summary: cache_read_rate, 입력 토큰이 세 칸 합인지
-    #   - 아래 기존 assert·record_run의 calls도 5칸으로
-
     # 2. cost: 100만 토큰당 가격
     assert cost([(H, 3000, 400, 0, 0)]) == 0.0005 and cost([]) == 0.0
     # 캐시: 읽기 100만 = $0.01, 쓰기 100만 = $0.125
@@ -258,6 +251,12 @@ if __name__ == "__main__":
     assert (
         summary(conn, ["GAN#"])["cost_per_question"] is None
     )  # 만든 문제가 없으면 None
+    assert r["input_tokens_per_question"] == 8300 and r["cache_read_rate"] == 0.0  # 캐시 없으면 지금과 같음
+
+    # 캐시: 입력 토큰은 세 칸 합, 캐시 읽은 비율 = 읽기 ÷ 세 칸 합
+    record_run(conn, "캐시#", "캐시", "대기", {}, [(H, 1000, 400, 1000, 0), (H, 1000, 400, 0, 2000)], 10.0)
+    c = summary(conn, ["캐시#"])
+    assert c["input_tokens_per_question"] == 5000 and c["cache_read_rate"] == 0.4
     db.reset()
     print(r)
     print("OK")
