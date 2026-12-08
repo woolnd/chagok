@@ -4,7 +4,7 @@
     "기울기 소실" + 리랭크로 남은 조각 3개
       │ load_examples     eval/review_examples.md에서 "승인" 문제만 꺼냄
       │ format_chunks     조각 3개 → 지시문에 넣을 글 (출처 id 포함)
-      │ format_examples   승인 문제 → 지시문에 넣을 예시 글 (같은 개념은 뺌)
+      │ format_examples   승인 문제 → 지시문 뒤에 붙일 예시 글 (전부, 늘 같은 순서 → 캐시, #58)
       │ generate          Claude에 요청 → {질문, 모범 답안, 채점 포인트}
       ▼
     Question
@@ -104,19 +104,25 @@ def format_chunks(chunks: list[dict]) -> str:
     return "\n\n".join(parts)
 
 
-def format_examples(examples: list[dict], concept: str) -> str:
-    """승인 문제들을 예시 글로 만든다. 지금 만들 개념과 같은 예시는 뺀다 (베끼지 않게)."""
+def format_examples(examples: list[dict]) -> str:
+    """승인 문제들을 예시 글로 만든다. 개념과 상관없이 전부, 파일 순서대로 (#58).
+
+    같은 개념 예시를 빼면 개념마다 앞부분이 달라져 캐시가 안 맞는다.
+    대신 같은 개념 예시는 generate가 user 메시지에서 "가져오지 마라"로 막는다 (same_examples).
+    """
 
     parts = []
     for example in examples:
-        if example["concept"] == concept:
-            continue
-
         parts.append(
             f"예시 {len(parts)+1} · {example['concept']}\n질문: {example['question']}\n모범 답안: {example['answer']}\n채점 포인트: {' / '.join(example['points'])}"
         )
 
     return "\n\n".join(parts)
+
+
+def same_examples(examples: list[dict], concept: str) -> list[int]:
+    """지금 만들 개념과 같은 예시의 번호 (format_examples의 "예시 N", 1부터)."""
+    return [i for i, example in enumerate(examples, 1) if example["concept"] == concept]
 
 
 def generate(
@@ -130,7 +136,8 @@ def generate(
 ) -> Question:
     """개념 + 조각 → Claude → Question.
 
-    - system=SYSTEM, user 메시지 = (개념 페이지) + format_examples + format_chunks
+    - system = SYSTEM + 승인 예시(format_examples), cache_control로 캐시 (#58: 개념마다 같아서 계속 맞음)
+      user 메시지 = (개념 페이지) + (같은 개념 예시 번호) + format_chunks
     - page: 위키 개념 페이지 글 (wiki.wiki_page). 비어 있으면 위키 없이 "검색만"
       전체 그림과 꼭 물어야 할 것(핵심 포인트)으로만 쓰고, 근거는 노트 조각에서만
     - avoid: 같은 조각을 보고 만든 지난 질문 (graph.related_questions). 같은 내용을 다시 묻지 않게
@@ -145,8 +152,22 @@ def generate(
             "개념 페이지는 전체 그림을 보는 용도다. 핵심 포인트 중 아래 노트 조각에 있는 것만 이 문제에서 꼭 물어야 할 것으로 참고한다. "
             "모범 답안의 근거는 아래 노트 조각에서만 가져온다.\n\n"
         )
+    system = SYSTEM
     if USE_EXAMPLES and examples:
-        user += f"[내가 승인한 문제 예시]\n{format_examples(examples, concept)}\n\n"
+        # 바뀌지 않는 앞부분 (지시문 + 예시 전부) → 캐시. 개념마다 달라지는 건 모두 user 메시지로
+        system = [
+            {
+                "type": "text",
+                "text": f"{SYSTEM}\n\n[내가 승인한 문제 예시]\n{format_examples(examples)}",
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+        same = same_examples(examples, concept)
+        if same:
+            user += (
+                f"예시 {', '.join(map(str, same))}번은 지금 만드는 개념과 같은 개념이다. "
+                "그 예시의 질문·내용은 가져오지 말고, 아래 노트 조각으로 새로 만든다.\n\n"
+            )
     user += (
         f"[노트 조각]\n{format_chunks(chunks)}\n\n"
         f'위 노트 조각만 근거로 "{concept}" 문제를 하나 만들어라.'
@@ -164,7 +185,7 @@ def generate(
     response = client.messages.parse(
         model=MODEL,
         max_tokens=MAX_TOKENS,
-        system=SYSTEM,
+        system=system,
         messages=[{"role": "user", "content": user}],
         output_format=Question,
     )
@@ -178,8 +199,11 @@ def generate(
 if __name__ == "__main__":
     # 예시 꺼내기 확인 (API 없이). 문제 만들기는 graph·experiment(--limit)로
     examples = load_examples(EXAMPLES)
-    text = format_examples(examples, "퍼셉트론")
-    assert "· 퍼셉트론\n" not in text and text.startswith("예시 1 · ")  # 같은 개념은 빠짐
-    assert text.count("예시 ") == sum(e["concept"] != "퍼셉트론" for e in examples) and "['" not in text  # 채점 포인트는 " / "로 이어짐
+    text = format_examples(examples)
+    assert text.startswith("예시 1 · ") and text.count("예시 ") == len(examples)  # 전부, 같은 순서
+    assert "['" not in text  # 채점 포인트는 " / "로 이어짐
+    same = same_examples(examples, "퍼셉트론")
+    assert same and all(f"예시 {i} · 퍼셉트론\n" in text for i in same)  # 번호가 글 속 번호와 맞음
+    assert same_examples(examples, "없는 개념") == []
     print(f"승인 예시 {len(examples)}개")
     print("OK")
