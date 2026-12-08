@@ -1,0 +1,12 @@
+{
+  "name": "exp-017",
+  "changed": "조각 기준 출제 (#60: 출제 조각 + 앞뒤 후보, 묶음 하나, 채점 중복은 같은 조각)",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true
+}

@@ -32,7 +32,7 @@ from chagok.generate import EXAMPLES
 from chagok.grade import grade, load_labeled, pick_shots
 from chagok.wiki import key_points
 from chagok.ops import PRICES, record_run
-from chagok.search import first_hit_rank
+from chagok.search import first_hit_rank, is_hit
 from chagok.store import ROOT
 
 REPORT = ROOT / "reports" / "experiments.md"
@@ -49,6 +49,7 @@ DEFAULTS = {
     "rerank_keep": 3,
     "ef_search": 64,
     "wiki_on": True,
+    "workers": 1,  # 동시에 만드는 문제 수 (#60). 1 = 하나씩 (exp-017까지와 같음)
 }
 
 
@@ -96,16 +97,18 @@ def search_scores(concepts: list[dict], find) -> dict:
 def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | None = None) -> list[dict]:
     """평가셋 개념마다 graph.ask로 돌린다 (generate_batch와 같지만 개념을 목차가 아니라 평가셋에서).
 
-    - 개념 하나에서 조각 묶음마다 실행 하나 (thread = f"{cfg['name']}#{개념}", "#2", …). 실행마다 시간·호출 기록
-    - questions: 만든 문제("대기")가 이만큼 모이면 멈춤 (실험끼리 채점 수를 같게). None이면 개념 전부
+    - 개념 하나 = 실행 하나 (thread = f"{cfg['name']}#{개념}"), 출제 조각 = 평가셋 정답 조각 (#60). 실행마다 시간·호출 기록
+    - cfg["workers"]개를 동시에 (graph.run_parallel)
+    - questions: 만든 문제("대기")가 이만큼 모이면 멈춤 (실험끼리 채점 수를 같게). 동시에 돌던 게 넘치면 뒤는 버림
     - 출력: 실행마다 [{"concept", "thread", "result", "question"(대기일 때 dict), "chunks"(근거 조각), "precision", "verdict"}, ...]
     """
     results = []
-    for c in concepts:
+
+    def work(c):
         concept = c["concept"]
-        meter.calls.clear()
+        meter.start()
         start = time.time()
-        for thread, out in graph_mod.ask(graph, concept, f"{cfg['name']}#{concept}", {"experiment": cfg["name"]}):
+        for thread, out in graph_mod.ask(graph, concept, f"{cfg['name']}#{concept}", {"experiment": cfg["name"]}, c.get("target", "")):
             result = "대기" if "__interrupt__" in out else out["result"]
             record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
             results.append({
@@ -114,14 +117,20 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | No
                 "result": result,
                 "question": out.get("question") if result == "대기" else None,
                 "chunks": graph_mod.focus_chunks(out) if out.get("bundles") else out.get("chunks", []),  # 채점에 넘길 근거 조각
-                "precision": out.get("precision"),  # 첫 실행에만 있음 (다음 묶음은 판단을 다시 안 함)
+                "precision": out.get("precision"),
                 "verdict": out.get("verdict"),
             })
             print(f"  {concept}: {result}", flush=True)
-            if questions and sum(r["result"] == "대기" for r in results) >= questions:
-                return results
-            meter.calls.clear()
-            start = time.time()
+
+    made = lambda: sum(r["result"] == "대기" for r in results)
+    graph_mod.run_parallel(iter(concepts), work, lambda: bool(questions) and made() >= questions, cfg["workers"])
+    if questions:  # 넘친 대기는 버림 (실험끼리 채점 수를 같게)
+        n, kept = 0, []
+        for r in results:
+            n += r["result"] == "대기"
+            if r["result"] != "대기" or n <= questions:
+                kept.append(r)
+        results = kept
     return results
 
 
@@ -187,7 +196,9 @@ def report_line(cfg: dict, s: dict) -> str:
         f"| {s['approval']:.2f} ({s['approved']}/{s['made']}) "
         f"| R@1 {s['recall@1']:.2f} · 정밀도 {s['precision']:.2f} · 근거 {s['grounded_rate']:.2f}"
         f" · 다시 만듦 {s['regenerate_rate']:.2f} · 입력 토큰 {s['input_tokens_per_question']:,.0f} · 조각 {s['chunks']}개{cache} "
-        f"| ${s['cost_per_question']:.4f} | {s['seconds_per_question']:.0f}초 |  |"
+        f"| ${s['cost_per_question']:.4f} | {s['seconds_per_question']:.0f}초"
+        + (f" · 실제 {s['wall_per_question']:.0f}초" if s.get("wall_per_question") else "")
+        + " |  |"
     )
 
 
@@ -271,8 +282,13 @@ if __name__ == "__main__":
     db.setup(conn)
     meter = Meter(anthropic.Anthropic())
     graph = graph_mod.build_graph(find, load_examples(EXAMPLES), meter, conn, test=True,
-                                  candidates=lambda c: chagok.wiki.source_chunks(c, chunks))  # 위키를 끄면 [] → 검색만
+                                  candidates=lambda t: graph_mod.near_chunks(chunks, t))
+    # 출제 조각 (#60) = 평가셋 정답 조각 중 노트 순서로 첫 조각. 이름표 = 평가셋 개념
+    for c in concepts:
+        c["target"] = next(ch["id"] for ch in chunks if is_hit(ch["id"], c["answers"].split(";")))
+    wall = time.time()
     results = run(cfg, concepts, graph, conn, meter, questions)
+    wall = time.time() - wall  # 실제로 흐른 시간 (병렬이면 실행마다 시간을 더한 것보다 짧음, #60)
 
     # 5. 채점 (채점 비용은 문제 만드는 비용이 아니라서 따로 client)
     grades = grade_made(results, anthropic.Anthropic())
@@ -281,6 +297,7 @@ if __name__ == "__main__":
     # 6. 점수 → 보고서
     s = scores(results, grades, summary(conn, [r["thread"] for r in results]), search_result)
     s["chunks"] = len(chunks)
+    s["wall_per_question"] = wall / s["made"] if s["made"] else 0.0
     line = report_line(cfg, s)
     print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items()}, ensure_ascii=False))
     print(line)
