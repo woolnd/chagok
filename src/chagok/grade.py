@@ -207,8 +207,9 @@ def grade(
 ) -> Grade:
     """문제 하나 → 채점 AI → Grade.
 
-    - system=GRADE_SYSTEM
-    - user = [이 사람의 판정 예시] format_shots(shots) + [이 개념의 핵심 포인트] points (wiki.key_points, 없으면 칸을 뺌)
+    - system = GRADE_SYSTEM + [이 사람의 판정 예시] format_shots(shots), cache_control로 캐시 (#58)
+      같은 개념 예시를 빼는 건 그대로 (평가셋 문제의 내 판정을 보여주지 않게) → 그 개념만 캐시를 놓침
+    - user = [이 개념의 핵심 포인트] points (wiki.key_points, 없으면 칸을 뺌)
              + [노트 조각] format_chunks(chunks)
              + [같은 개념의 지난 질문] (없으면 "없음") + [문제] 개념·질문·모범 답안·채점 포인트
     - output_format=Grade, stop_reason 확인 (generate와 같음)
@@ -218,11 +219,17 @@ def grade(
     if has_formula(item["question"]) or has_formula(item["answer"]):
         return Grade(reason="난이도 — 수식 (코드 검사)", decision="반려", confidence=1.0)
 
-    user = (
-        f"[이 사람의 판정 예시]\n{format_shots(shots)}\n\n"
-        if USE_SHOTS and shots
-        else ""
-    )
+    system = GRADE_SYSTEM
+    if USE_SHOTS and shots:
+        # 바뀌지 않는 앞부분 (지시문 + 판정 예시) → 캐시. 문제마다 달라지는 건 모두 user 메시지로
+        system = [
+            {
+                "type": "text",
+                "text": f"{GRADE_SYSTEM}\n\n[이 사람의 판정 예시]\n{format_shots(shots)}",
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+    user = ""
     if points:
         user += "[이 개념의 핵심 포인트]\n" + "\n".join(f"- {p}" for p in points) + "\n\n"
     user += (
@@ -237,7 +244,7 @@ def grade(
     response = client.messages.parse(
         model=GRADE_MODEL,
         max_tokens=MAX_TOKENS,
-        system=GRADE_SYSTEM,
+        system=system,
         messages=[{"role": "user", "content": user}],
         output_format=Grade,
     )
