@@ -57,7 +57,7 @@ from chagok.ops import Meter, record_run, summary
 from chagok.retrieve import MAX_RETRIES as RETRIEVE_RETRIES
 from chagok.retrieve import judge
 from chagok.search import is_hit  # 조각 id 비교 (## ↔ ###)
-from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, note_of, wiki_page
+from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, note_of, page_path, page_sources, wiki_page
 
 REJECT_REASONS = REASONS  # 내 반려 사유 = 판정 기준 이름 (평가셋 사유 칸과 같은 말)
 
@@ -75,7 +75,9 @@ class State(TypedDict, total=False):
     search_tries: int  # 검색 다시 한 횟수
     generate_tries: int  # 생성 다시 한 횟수
     result: str  # 끝난 이유: 대기 / 승인 / 반려 / 노트 부족 / 개념 아님 / 버림
-    bundles: list[list[str]]  # 조각 묶음 (judge_가 채움): 묶음마다 조각 id 1~3개. 질문 하나 = 묶음 하나
+    bundles: list[
+        list[str]
+    ]  # 조각 묶음 (judge_가 채움): 묶음마다 조각 id 1~3개. 질문 하나 = 묶음 하나
     focus: int  # 이번 실행의 묶음 번호 (bundles[focus], 없으면 0). 그 조각들이 근거이자 출처 (DB에 저장, 메일에 씀)
     thread: str  # 그래프 thread_id = "개념#날짜" (같은 개념이 다른 주에 다시 나와도 섞이지 않게)
     qid: int  # DB 문제 번호 (save 뒤)
@@ -118,13 +120,17 @@ def build_graph(
     """
 
     def search(s: State) -> dict:
-        pool = [] if s.get("search_tries") else candidates(s["concept"])  # 다시 찾을 땐 검색어로
+        pool = (
+            [] if s.get("search_tries") else candidates(s["concept"])
+        )  # 다시 찾을 땐 검색어로
         return {"chunks": pool or find(s["query"])}
 
     def judge_(s: State) -> dict:
         """검색 루프 판단. 끝낼 일이면 result를 채운다 (route_judge가 END로)."""
         j = judge(s["concept"], s["chunks"], client)
-        first = {} if "precision" in s else {"precision": j.precision}  # 다시 찾기 전 첫 검색의 정밀도만
+        first = (
+            {} if "precision" in s else {"precision": j.precision}
+        )  # 다시 찾기 전 첫 검색의 정밀도만
         if not j.is_concept:
             mark_skipped(s["concept"])
             return {**first, "enough": False, "result": "개념 아님"}
@@ -249,7 +255,11 @@ def ask(graph, concept: str, thread: str, metadata: dict):
         return graph.invoke(
             {"concept": concept, "page": wiki_page(concept), "thread": t, **state},
             # LangSmith 이름표: 화면에서 개념으로 찾고, thread로 검토 기록과 맞춰 보게
-            {"configurable": {"thread_id": t}, "run_name": concept, "metadata": {**metadata, "thread": t}},
+            {
+                "configurable": {"thread_id": t},
+                "run_name": concept,
+                "metadata": {**metadata, "thread": t},
+            },
         )
 
     first = run(thread, {"query": concept})
@@ -278,7 +288,76 @@ def route_check(state: State) -> str:
     return "generate"
 
 
-def generate_batch(count: int, graph, conn: psycopg.Connection, meter: Meter) -> list[dict]:
+def chunk_concepts(chunks: list[dict], index: dict[str, str]) -> dict[str, list[str]]:
+    """조각마다 그 조각에 들어 있는 개념 목록. 예: "5. 계단 함수와 시그모이드 함수 비교" → ["계단 함수", "시그모이드 함수"]"""
+    # 개념마다 위키 출처를 한 번만 읽어 둔다 ("x"와 페이지 없는 개념은 뺌)
+    sources = {
+        n: page_sources(n)
+        for n in index
+        if index[n] != SKIP and page_path(n).exists()
+    }
+    concepts = {}
+    for chunk in chunks:
+        names = [n for n, src in sources.items() if is_hit(chunk["id"], src)]
+        if names:  # 개념이 없는 조각은 출제하지 않음
+            concepts[chunk["id"]] = names
+    return concepts
+
+
+def chunk_last_asked(conn: psycopg.Connection, chunks: list[dict]) -> dict[str, str]:
+    """조각마다 마지막으로 문제를 만든 날 (DB의 승인·대기 문제 기준). 한 번도 없으면 빠짐"""
+    rows = conn.execute(
+        "SELECT sources, created FROM questions WHERE status IN ('승인', '대기')"
+    ).fetchall()
+    last = {}
+    for sources, created in rows:
+        past_ids = [s for s in (sources or "").split("\n") if s]
+        for chunk in chunks:
+            # 예전 문제는 출처가 ## 절일 수 있어 is_hit으로 그 아래 ### 조각까지
+            if is_hit(chunk["id"], past_ids):
+                last[chunk["id"]] = max(last.get(chunk["id"], ""), created)
+    return last
+
+
+def chunk_order(
+    chunks: list[dict], concepts: dict[str, list[str]], last: dict[str, str]
+) -> list[dict]:
+    """이번 주에 문제를 만들 조각 순서. 오래 안 나온 조각부터, 노트를 번갈아, 이미 고른 조각의 앞뒤는 건너뜀"""
+    pos = {ch["id"]: i for i, ch in enumerate(chunks)}
+    cands = [ch for ch in chunks if ch["id"] in concepts]
+
+    # 같은 날짜끼리 노트를 번갈아: (날짜, 노트)마다 몇 번째인지
+    nth, seen = {}, {}
+    for ch in cands:
+        key = (last.get(ch["id"], ""), ch["file"])
+        nth[ch["id"]] = seen.get(key, 0)
+        seen[key] = nth[ch["id"]] + 1
+    cands.sort(key=lambda ch: (last.get(ch["id"], ""), nth[ch["id"]], pos[ch["id"]]))
+
+    order, blocked = [], set()
+    for ch in cands:
+        if ch["id"] in blocked:
+            continue
+        order.append(ch)
+        i = pos[ch["id"]]
+        # 앞뒤 조각(같은 노트)은 이번 차례에서 건너뜀: 묶음에 같이 붙을 수 있어서
+        blocked |= {
+            chunks[j]["id"]
+            for j in (i - 1, i + 1)
+            if 0 <= j < len(chunks) and chunks[j]["file"] == ch["file"]
+        }
+    return order
+
+
+def pick_label(names: list[str], used: set[str], index: dict[str, str]) -> str:
+    """조각의 개념 중 문제 이름표 하나. 이번 주에 안 쓴 개념 먼저, 그다음 오래 안 나온 개념"""
+    return min(names, key=lambda n: (n in used, index[n]))
+
+
+def generate_batch(
+    count: int, graph, conn: psycopg.Connection, meter: Meter
+) -> list[dict]:
+    # TODO #60: chunk_order로 조각을 꺼내 pick_label로 이름표를 붙여 ask. 아래 개념 정렬·노트 섞기는 지우기
     """목차에서 오래 안 나온 개념부터 ask로 돌려 검토 대기 문제를 count개 이상 채운다.
 
     - 질문 하나 = thread 하나 ("개념#오늘 날짜", "#2", …). 같은 개념이 다른 주에 다시 나와도 섞이지 않게
@@ -301,7 +380,10 @@ def generate_batch(count: int, graph, conn: psycopg.Connection, meter: Meter) ->
 
     # 같은 날짜끼리는 출처 노트를 돌아가며: 노트마다 첫 개념들 → 두 번째 개념들 → …
     # (한 노트의 이웃 개념이 줄줄이 뽑혀 질문이 겹치지 않게)
-    per_note, order = {}, {}  # (날짜, 노트) → 지금까지 나온 개념 수 / 개념 → 그 노트에서 몇 번째
+    per_note, order = (
+        {},
+        {},
+    )  # (날짜, 노트) → 지금까지 나온 개념 수 / 개념 → 그 노트에서 몇 번째
     for n in names:  # (count는 만들 개수 인자라 다른 이름으로)
         key = (index[n], note_of(n))
         order[n] = per_note.get(key, 0)
@@ -314,9 +396,18 @@ def generate_batch(count: int, graph, conn: psycopg.Connection, meter: Meter) ->
             break
         meter.calls.clear()  # 이번 실행의 Claude 호출만 남게
         start = time.time()
-        for thread, out in ask(graph, concept, f"{concept}#{date.today().isoformat()}", {"concept": concept}):
-            result = "대기" if "__interrupt__" in out else out["result"]  # review에서 멈췄으면 검토 대기
-            record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
+        for thread, out in ask(
+            graph,
+            concept,
+            f"{concept}#{date.today().isoformat()}",
+            {"concept": concept},
+        ):
+            result = (
+                "대기" if "__interrupt__" in out else out["result"]
+            )  # review에서 멈췄으면 검토 대기
+            record_run(
+                conn, thread, concept, result, out, meter.calls, time.time() - start
+            )
             results.append({"concept": concept, "result": result, "thread": thread})
             made += result == "대기"
             meter.calls.clear()  # 다음 실행(같은 개념 다음 묶음)을 따로 재게
@@ -324,7 +415,9 @@ def generate_batch(count: int, graph, conn: psycopg.Connection, meter: Meter) ->
     return results
 
 
-def related_questions(conn: psycopg.Connection, chunks: list[dict], limit: int = 10) -> list[str]:
+def related_questions(
+    conn: psycopg.Connection, chunks: list[dict], limit: int = 10
+) -> list[str]:
     """지금 조각 중 하나라도 같은 조각을 출처로 쓴 지난 질문 (승인·대기). 최근 것부터 limit개.
 
     - 같은 내용을 보고 만들면 개념 이름이 달라도 같은 질문이 나온다
@@ -337,7 +430,9 @@ def related_questions(conn: psycopg.Connection, chunks: list[dict], limit: int =
     ).fetchall()
     found = []
     for question, sources in rows:
-        past_ids = [s for s in (sources or "").split("\n") if s]  # 지난 질문의 출처 조각 id
+        past_ids = [
+            s for s in (sources or "").split("\n") if s
+        ]  # 지난 질문의 출처 조각 id
         # 같은 조각이 하나라도 있으면. ## 때 만든 문제(페이지 id)와 ### 조각(그 아래 소제목)도 같은 것으로 봄
         if any(is_hit(i, past_ids) for i in ids):
             found.append(question)
@@ -410,20 +505,38 @@ if __name__ == "__main__":
         clear=True,
         clear_reason="",
     )
-    fake_index = {"퍼셉트론": "2026-11-16", "점수": "-", "XOR 게이트": "-", "GRU": "-", "패딩": "x"}
+    fake_index = {
+        "퍼셉트론": "2026-11-16",
+        "점수": "-",
+        "XOR 게이트": "-",
+        "GRU": "-",
+        "패딩": "x",
+    }
     asked, skipped = [], []
     me.mark_asked = lambda n, d: (asked.append(n), fake_index.__setitem__(n, d))
     me.mark_skipped = lambda n: (skipped.append(n), fake_index.__setitem__(n, SKIP))
     me.load_index = lambda: dict(fake_index)  # 가짜 목차도 x·날짜가 실제처럼 바뀌게
     # 출처 노트: 점수·XOR 게이트는 A 노트, GRU는 B 노트 → 목차 순서(점수, XOR, GRU)가 아니라 노트를 섞어 점수, GRU, XOR
-    fake_notes = {"점수": "a.md", "XOR 게이트": "a.md", "GRU": "b.md", "퍼셉트론": "a.md", "패딩": "b.md"}
+    fake_notes = {
+        "점수": "a.md",
+        "XOR 게이트": "a.md",
+        "GRU": "b.md",
+        "퍼셉트론": "a.md",
+        "패딩": "b.md",
+    }
     me.note_of = fake_notes.get
 
     db.reset()  # 시험용 브랜치를 비우고 시작 (진짜 DB는 건드리지 않음)
     conn = db.connect(test=True)
     db.setup(conn)
     fake_meter = Meter(None)  # 가짜 노드는 Claude를 안 불러서 호출 0개
-    app = me.build_graph(lambda q: [{"id": "a", "text": "t"}, {"id": "b", "text": "u"}], [], fake_meter, conn, test=True)
+    app = me.build_graph(
+        lambda q: [{"id": "a", "text": "t"}, {"id": "b", "text": "u"}],
+        [],
+        fake_meter,
+        conn,
+        test=True,
+    )
     made = me.generate_batch(2, app, conn, fake_meter)
     assert [(r["concept"], r["result"]) for r in made] == [
         ("점수", "개념 아님"),
@@ -432,10 +545,20 @@ if __name__ == "__main__":
     ], made  # 같은 날짜("-")끼리 A 노트 첫 개념(점수), B 노트 첫 개념(GRU) 순. GRU는 묶음 [a], [b]로 질문 2개
     assert made[2]["thread"] == made[1]["thread"] + "#2" and skipped == ["점수"]
     # 질문마다 출처 = 그 묶음 조각만
-    assert [r[0] for r in conn.execute("SELECT sources FROM questions ORDER BY id").fetchall()] == ["a", "b"]
+    assert [
+        r[0]
+        for r in conn.execute("SELECT sources FROM questions ORDER BY id").fetchall()
+    ] == ["a", "b"]
     again = me.generate_batch(1, app, conn, fake_meter)
-    assert [(r["concept"], r["result"]) for r in again] == [("XOR 게이트", "대기")]  # 대기 중인 GRU는 다시 안 만듦
-    assert conn.execute("SELECT sources FROM questions WHERE concept = 'XOR 게이트'").fetchone()[0] == "a\nb"  # 묶음 [a, b]
+    assert [(r["concept"], r["result"]) for r in again] == [
+        ("XOR 게이트", "대기")
+    ]  # 대기 중인 GRU는 다시 안 만듦
+    assert (
+        conn.execute(
+            "SELECT sources FROM questions WHERE concept = 'XOR 게이트'"
+        ).fetchone()[0]
+        == "a\nb"
+    )  # 묶음 [a, b]
     # 운영 지표: 실행 4번(개념 아님 1 + 대기 3) 모두 runs에 기록
     ops = summary(conn, [r["thread"] for r in made + again])
     assert (ops["runs"], ops["made"], ops["cost_per_question"]) == (4, 3, 0.0), ops
@@ -446,7 +569,9 @@ if __name__ == "__main__":
     me.review(first, True, "", app, conn)
     me.review(second, False, "너무 쉬움", app, conn)
     # GRU 첫 질문을 승인, 둘째 질문을 반려 → 승인한 GRU만 목차 날짜가 바뀜
-    assert [q["concept"] for q in me.pending(conn)] == ["XOR 게이트"] and asked == ["GRU"]
+    assert [q["concept"] for q in me.pending(conn)] == ["XOR 게이트"] and asked == [
+        "GRU"
+    ]
     assert conn.execute(
         "SELECT status, reason FROM questions WHERE id = %s", (second,)
     ).fetchone() == ("반려", "너무 쉬움")
@@ -476,7 +601,9 @@ if __name__ == "__main__":
     db.setup(conn)
     client = Meter(anthropic.Anthropic())  # Claude 호출마다 토큰을 적는 기록기로 감쌈
     graph = None
-    to_make = max(0, count - len(me.pending(conn)))  # 지난주에 남은 대기도 이번 검토 개수에 넣음
+    to_make = max(
+        0, count - len(me.pending(conn))
+    )  # 지난주에 남은 대기도 이번 검토 개수에 넣음
     if to_make:
         chunks, docs, index = load_store()
         kiwi, model = Kiwi(), SentenceTransformer(EMBED_MODEL)
@@ -487,8 +614,16 @@ if __name__ == "__main__":
                 query, search(query, kiwi, model, chunks, docs, index), reranker
             )
 
-        graph = me.build_graph(find, load_examples(EXAMPLES), client, conn, candidates=lambda c: source_chunks(c, chunks))
-        print(f"문제 {to_make}개 만드는 중... (개념마다 조각 묶음 수만큼이라 넘칠 수 있음)")
+        graph = me.build_graph(
+            find,
+            load_examples(EXAMPLES),
+            client,
+            conn,
+            candidates=lambda c: source_chunks(c, chunks),
+        )
+        print(
+            f"문제 {to_make}개 만드는 중... (개념마다 조각 묶음 수만큼이라 넘칠 수 있음)"
+        )
         made = me.generate_batch(to_make, graph, conn, client)
         for r in made:
             print(f"  {r['concept']}: {r['result']}")
@@ -524,7 +659,9 @@ if __name__ == "__main__":
                 if pick.isdigit() and 1 <= int(pick) <= len(REJECT_REASONS)
                 else "기타"
             )
-            detail = input("  한 줄: ").strip()  # 평가셋 사유 칸과 같은 모양 "난이도 — 수식 요구"
+            detail = input(
+                "  한 줄: "
+            ).strip()  # 평가셋 사유 칸과 같은 모양 "난이도 — 수식 요구"
             if detail:
                 reason = f"{reason} — {detail}"
         me.review(q["qid"], answer == "a", reason, graph, conn)
@@ -532,4 +669,6 @@ if __name__ == "__main__":
     approved = conn.execute(
         "SELECT COUNT(*) FROM questions WHERE status = '승인' AND sent IS NULL"
     ).fetchone()[0]
-    print(f"\n검토 끝. 보낼 승인 문제 {approved}개, 다음 검토로 넘긴 대기 {len(me.pending(conn))}개")
+    print(
+        f"\n검토 끝. 보낼 승인 문제 {approved}개, 다음 검토로 넘긴 대기 {len(me.pending(conn))}개"
+    )
