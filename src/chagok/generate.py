@@ -16,7 +16,6 @@
     - 채점 포인트 칸은 반드시 채운다 (검사하지 않음 → 출력 형식으로 강제)
 """
 
-import re  # 판정·질문 등 꺼내기, ## 기준 자르기
 from pathlib import Path  # 예시 파일 경로
 
 import anthropic  # Claude API
@@ -59,40 +58,10 @@ class Question(BaseModel):
 
 
 def load_examples(path: Path) -> list[dict]:
-    """review_examples.md에서 판정이 "승인"인 문제만 꺼낸다.
+    """review_examples.md에서 판정이 "승인"인 문제만 (grade.load_labeled와 같은 파일 읽기)."""
+    from chagok.grade import load_labeled  # grade가 generate를 불러서 함수 안에서
 
-    출력: [{"concept": "퍼셉트론", "question": ..., "answer": ..., "points": [...]}, ...]
-      - "## r01 · 퍼셉트론" → concept
-      - "- 질문: ..." / "- 모범 답안: ..." / "- 채점 포인트: a / b / c" → " / "로 나눠 리스트
-      - "- 판정: 승인"인 것만 (파일 맨 위 안내문의 "승인 / 반려"는 빼야 함)
-    """
-    text = path.read_text(encoding="utf-8")
-    split_text = re.split(r"^## ", text, flags=re.M)[1:]
-    examples = []
-
-    for block in split_text:
-        verdict = re.search(r"^- 판정: (.+)", block, re.M).group(1).strip()
-        if verdict != "승인":
-            continue
-        concept = block.partition("\n")[0].partition(" · ")[2]
-        question = re.search(r"^- 질문: (.+)", block, re.M).group(1).strip()
-        answer = re.search(r"^- 모범 답안: (.+)", block, re.M).group(1).strip()
-        points = (
-            re.search(r"^- 채점 포인트: (.+)", block, re.M)
-            .group(1)
-            .strip()
-            .split(" / ")
-        )
-
-        examples.append(
-            {
-                "concept": concept,
-                "question": question,
-                "answer": answer,
-                "points": points,
-            }
-        )
-    return examples
+    return [x for x in load_labeled(path) if x["label"] == "승인"]
 
 
 def format_chunks(chunks: list[dict]) -> str:

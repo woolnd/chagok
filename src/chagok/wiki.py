@@ -16,7 +16,6 @@
     wiki/{개념}.md       정의·핵심 포인트·출제 날짜는 그대로, 출처만 늘어남
 
 흐름 (쓰기: 문제 만들 때)
-    pick_concept         목차에서 오래 나오지 않은 개념 하나 (한 번도 안 나온 것부터)
     wiki_page            개념 페이지 글 (WIKI_ON이 False면 빈 글) → generate의 page
                          검색 보강(전체 그림) + 채점 기준(핵심 포인트, 꼭 물어야 할 것)
     page_sources         개념 페이지의 출처 조각 id → graph.chunk_concepts (조각마다 이름표 후보, #60)
@@ -506,12 +505,6 @@ def build(
 SKIP = "x"  # 목차 날짜 칸: 개념 아님으로 빠진 개념
 
 
-def pick_concept(index: dict[str, str]) -> str:
-    """오래 나오지 않은 개념 하나. "-"(한 번도 안 냄)가 가장 오래된 것으로 친다. "x"는 고르지 않는다."""
-    names = [name for name in index if index[name] != SKIP]
-    return min(names, key=lambda name: index[name])
-
-
 def mark_skipped(name: str) -> None:
     """검색 루프가 개념이 아니라고 본 개념을 목차에서 "x"로. 페이지는 지우지 않는다."""
     mark_asked(name, SKIP)
@@ -529,7 +522,7 @@ def mark_asked(name: str, date: str) -> None:
 
 
 if __name__ == "__main__":
-    # 1. load_index / save_index / pick_concept / mark_asked (API 없이, 임시 폴더)
+    # 1. load_index / save_index / mark_asked / mark_skipped (API 없이, 임시 폴더)
     # 2. 노트로 build → wiki/ 에 페이지·목차. 출처가 실제 조각 id인지, 관련 개념이 목차에 있는지
     # 실행: uv run --env-file .env python -m chagok.wiki [노트 파일 이름 ...]
     #       노트를 안 주면 아직 위키 출처에 없는 노트만 (다시 돌려도 이미 만든 노트는 다시 뽑지 않게)
@@ -546,11 +539,9 @@ if __name__ == "__main__":
     save_index(
         {"퍼셉트론": "2026-11-20", "XOR 게이트": "-", "패딩 (CNN)": "2026-11-15"}
     )
-    assert pick_concept(load_index()) == "XOR 게이트"  # 한 번도 안 낸 것부터
     mark_asked("XOR 게이트", "2026-11-21")
-    assert pick_concept(load_index()) == "패딩 (CNN)"  # 그다음 가장 오래된 날짜
     mark_skipped("패딩 (CNN)")
-    assert pick_concept(load_index()) == "퍼셉트론"  # "x"는 고르지 않음
+    assert load_index() == {"퍼셉트론": "2026-11-20", "XOR 게이트": "2026-11-21", "패딩 (CNN)": SKIP}
     assert page_path("입력/출력").name == "입력-출력.md"
 
     # 출처 채우기 (AI 응답을 가짜로): 이미 있는 절 아래 조각은 안 더함, 줄여 쓴 id는 맞춤, 없는 id는 버림

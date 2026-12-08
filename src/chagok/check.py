@@ -115,9 +115,8 @@ def feedback(verdict: Verdict) -> str:
 if __name__ == "__main__":
     # 내 판정과 맞는지: eval/review_examples.md 50개를 검사 AI에 돌려 근거·명확함 일치율
     # 실행: uv run --env-file .env python -m chagok.check
-    import re
-
     from chagok.generate import EXAMPLES
+    from chagok.grade import load_labeled
     from chagok.search import is_hit, load_store
 
     # 판정·feedback은 API 없이 먼저 확인
@@ -132,25 +131,17 @@ if __name__ == "__main__":
     client = anthropic.Anthropic()
 
     # 1. 예시 50개: 출처 → 조각, 내 근거·명확함 판정과 비교
-    def get(block: str, name: str) -> str:
-        return re.search(rf"^- {name}: (.*)", block, re.M).group(1).strip()
-
-    text = EXAMPLES.read_text(encoding="utf-8")
-    blocks = re.split(r"^## ", text, flags=re.M)[1:]
+    items = load_labeled(EXAMPLES)
     same = {"근거": 0, "명확함": 0}
     misses = []
-    for block in blocks:
-        rid = block.split(" · ")[0]
-        # "a.md#제목 > 4. 소제목 > X; 5. 다른 소제목" → 뒤쪽은 앞의 "a.md#제목"을 붙여 완성
-        sources = get(block, "출처").split("; ")
-        head = sources[0].split(" > ")[0]
-        sources = [s if "#" in s else f"{head} > {s}" for s in sources]
-        found = [ch for ch in chunks if is_hit(ch["id"], sources)]
-        assert found, (rid, sources)
+    for it in items:
+        rid = it["id"]
+        found = [ch for ch in chunks if is_hit(ch["id"], it["sources"])]
+        assert found, (rid, it["sources"])
 
-        q = Question(question=get(block, "질문"), answer=get(block, "모범 답안"), points=[])
+        q = Question(question=it["question"], answer=it["answer"], points=[])
         v = check(q, found, client)
-        mine = {"근거": get(block, "근거") == "통과", "명확함": get(block, "명확함") == "통과"}
+        mine = {"근거": it["grounded"], "명확함": it["clear"]}
         ai = {"근거": v.grounded, "명확함": v.clear}
         for k in same:
             if mine[k] == ai[k]:
@@ -159,7 +150,7 @@ if __name__ == "__main__":
                 why = [s.sentence for s in v.sentences if not s.grounded] if k == "근거" else [v.clear_reason]
                 misses.append(f"  {rid} {k}: 나 {'통과' if mine[k] else '탈락'} / AI {'통과' if ai[k] else '탈락'} {why}")
 
-    n = len(blocks)
+    n = len(items)
     print(f"예시 {n}개 · 내 판정과 일치: 근거 {same['근거']}/{n}, 명확함 {same['명확함']}/{n}")
     print("\n".join(misses) or "  다른 판정 없음")
 

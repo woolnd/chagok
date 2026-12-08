@@ -26,7 +26,7 @@ import chagok.check
 import chagok.generate
 import chagok.grade
 import chagok.retrieve
-import chagok.graph as graph_mod  # ask·focus_chunks (조각 묶음마다 실행)
+import chagok.graph as graph_mod  # ask·focus_chunks·run_parallel
 import chagok.wiki
 from chagok.generate import EXAMPLES
 from chagok.grade import grade, load_labeled, pick_shots
@@ -108,19 +108,20 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | No
         concept = c["concept"]
         meter.start()
         start = time.time()
-        for thread, out in graph_mod.ask(graph, concept, f"{cfg['name']}#{concept}", {"experiment": cfg["name"]}, c.get("target", "")):
-            result = "대기" if "__interrupt__" in out else out["result"]
-            record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
-            results.append({
-                "concept": concept,
-                "thread": thread,
-                "result": result,
-                "question": out.get("question") if result == "대기" else None,
-                "chunks": graph_mod.focus_chunks(out) if out.get("bundles") else out.get("chunks", []),  # 채점에 넘길 근거 조각
-                "precision": out.get("precision"),
-                "verdict": out.get("verdict"),
-            })
-            print(f"  {concept}: {result}", flush=True)
+        thread = f"{cfg['name']}#{concept}"
+        out = graph_mod.ask(graph, concept, thread, {"experiment": cfg["name"]}, c["target"])
+        result = "대기" if "__interrupt__" in out else out["result"]
+        record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
+        results.append({
+            "concept": concept,
+            "thread": thread,
+            "result": result,
+            "question": out.get("question") if result == "대기" else None,
+            "chunks": graph_mod.focus_chunks(out) if result == "대기" else [],  # 채점에 넘길 근거 조각
+            "precision": out.get("precision"),
+            "verdict": out.get("verdict"),
+        })
+        print(f"  {concept}: {result}", flush=True)
 
     made = lambda: sum(r["result"] == "대기" for r in results)
     graph_mod.run_parallel(iter(concepts), work, lambda: bool(questions) and made() >= questions, cfg["workers"])
@@ -302,17 +303,8 @@ if __name__ == "__main__":
     print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items()}, ensure_ascii=False))
     print(line)
 
-    # 7. 쉬운 개념(c01~c30, 처음 평가셋) / 어려운 개념(c31~, #44에서 추가) 나눠 보기. 줄 순서가 아니라 id 번호로
+    # 7. 반려된 문제와 이유 (지시문을 바꾸기 전·후로 반려 이유가 달라졌는지 보려고)
     made = [r for r in results if r["result"] == "대기"]
-    easy = [c for c in concepts if int(c["id"][1:]) <= 30]
-    for name, group in (("쉬운 c01~c30", easy), ("어려운 c31~", [c for c in concepts if c not in easy])):
-        names = {c["concept"] for c in group}
-        mine = [g for r, g in zip(made, grades) if r["concept"] in names]
-        if group:
-            sr = search_scores(group, find)
-            print(f"{name}: 추정 승인율 {sum(g.decision == '승인' for g in mine)}/{len(mine)} · R@1 {sr['recall@1']:.2f} · MRR {sr['mrr']:.3f}")
-
-    # 8. 반려된 문제와 이유 (지시문을 바꾸기 전·후로 반려 이유가 달라졌는지 보려고)
     for r, g in zip(made, grades):
         if g.decision != "승인":
             print(f"\n[반려] {r['concept']}\n  질문: {r['question']['question']}\n  이유: {g.reason}")

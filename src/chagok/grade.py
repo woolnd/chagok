@@ -102,7 +102,7 @@ class Grade(BaseModel):
 
 
 def load_labeled(examples: Path) -> list[dict]:
-    """내가 판정한 문제를 모은다. 출력: [{"concept", "question", "answer", "points", "sources", "label", "id", "note"}, ...]
+    """내가 판정한 문제를 모은다. 출력: [{"concept", "question", "answer", "points", "sources", "label", "id", "note", "grounded", "clear"}, ...]
 
     eval/review_examples.md (50개): "## rNN · 개념" 블록마다
        - 질문, 모범 답안, 채점 포인트(" / "로 나눔), 출처("; "로 나눔. "5. 다층 퍼셉트론"처럼 # 없는 건 앞 출처의 "파일#제목"을 붙임)
@@ -140,6 +140,8 @@ def load_labeled(examples: Path) -> list[dict]:
                 "note": get(
                     block, "반려 사유"
                 ),  # 반려 사유 원문 (판정 예시에 그대로 보여 줌)
+                "grounded": get(block, "근거") == "통과",  # 내 근거·명확함 판정 (check 일치율)
+                "clear": get(block, "명확함") == "통과",
             }
         )
 

@@ -1,13 +1,12 @@
 """전체 흐름 (LangGraph): 개념 하나로 검색 → 검색 루프 → 생성 → 근거 루프 → 내 검토에서 멈춤.
 
-흐름 (질문 하나 = thread 하나. 개념 하나에서 조각 묶음마다 질문 하나, 최대 2개, #52)
+흐름 (질문 하나 = thread 하나 = 출제 조각 하나, #60)
     START
-      ├─ 처음 ──────────────▶ search
-      └─ 같은 개념 다음 묶음 ▶ generate (후보·판단은 첫 실행 것을 그대로)
+      ▼
     search        처음엔 출제 조각 + 앞뒤 (near_chunks), 다시 찾을 땐 거기에 find(검색어) 조각 3개를 더함
       ▼
     judge         검색 루프 판단 (retrieve.judge) → 조각 묶음 (bundles: 한 질문으로 같이 물을 수 있는 조각들)
-      ├─ 충분 ──────────────▶ generate (bundles[focus] 조각만으로)
+      ├─ 충분 ──────────────▶ generate (bundles[0] 조각만으로)
       ├─ 부족, 시도 남음 ───▶ search (검색어 = 새 검색어)
       ├─ 부족, 시도 끝 ─────▶ END   (노트 부족)
       └─ 개념 아님 ─────────▶ END   (목차에 x)
@@ -25,7 +24,7 @@
 
 밖에서 부르는 함수 (나중에 FastAPI가 그대로 부를 수 있게 셋으로 나눔)
     generate_batch(count)   이번 주 문제 만들기: 문제 count개가 될 때까지 조각을 골라(chunk_order) 이름표를 붙여 ask로 돌림 → review에서 멈춤
-    ask(concept)            개념 하나: 첫 실행이 조각 묶음을 정하고, 나머지 묶음마다 다시 돌림
+    ask(concept, target)    출제 조각 하나로 그래프를 한 번 돌림
     pending()               검토 대기 문제 목록 (DB)
     review(qid, ok, reason) 멈춘 그래프를 승인/반려로 이어감
 
@@ -62,7 +61,6 @@ from chagok.search import is_hit  # 조각 id 비교 (## ↔ ###)
 from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, page_path, page_sources, wiki_page
 
 WORKERS = 4  # 동시에 만드는 문제 수 (#60). Claude 응답을 기다리는 시간이 대부분이라 스레드로 충분
-REJECT_REASONS = REASONS  # 내 반려 사유 = 판정 기준 이름 (평가셋 사유 칸과 같은 말)
 
 
 class State(TypedDict, total=False):
@@ -79,10 +77,7 @@ class State(TypedDict, total=False):
     search_tries: int  # 검색 다시 한 횟수
     generate_tries: int  # 생성 다시 한 횟수
     result: str  # 끝난 이유: 대기 / 승인 / 반려 / 노트 부족 / 개념 아님 / 버림
-    bundles: list[
-        list[str]
-    ]  # 조각 묶음 (judge_가 채움): 묶음마다 조각 id 1~3개. 질문 하나 = 묶음 하나
-    focus: int  # 이번 실행의 묶음 번호 (bundles[focus], 없으면 0). 그 조각들이 근거이자 출처 (DB에 저장, 메일에 씀)
+    bundles: list[list[str]]  # 조각 묶음 (judge_가 채움): 출제 조각이 든 묶음 하나. 그 조각들이 근거이자 출처
     thread: str  # 그래프 thread_id = "개념#날짜" (같은 개념이 다른 주에 다시 나와도 섞이지 않게)
     qid: int  # DB 문제 번호 (save 뒤)
     review: dict  # 내 검토 결과 {"ok": bool, "reason": str}
@@ -102,12 +97,12 @@ def build_graph(
     """노드를 만들고 이어서 compile한다. 노드는 이 함수 안에서 정의해 find·client·conn을 쓴다.
 
     - checkpointer=db.checkpointer(test): 멈춘 흐름이 Neon에 남아 다음 실행(다른 날, 다른 컴퓨터)에서 이어감
-    - candidates(출제 조각 id): 질문 후보 조각 (near_chunks: 그 조각 + 앞뒤). 비면 find(개념)으로 검색
+    - candidates(출제 조각 id): 질문 후보 조각 (near_chunks: 그 조각 + 앞뒤)
     - conn: 앱 연결 (db.connect). test=True면 LangGraph 저장소도 시험용 브랜치
     - 노드 함수는 State를 받아 바꿀 칸만 dict로 돌려준다
 
     노드 (각각 짧게)
-        search(s)    처음: candidates(개념) (비면 find), 다시 찾을 땐 find(s["query"])
+        search(s)    처음: candidates(출제 조각), 다시 찾을 땐 find(s["query"])를 더함
         judge_(s)    retrieve.judge → 개념 아님이면 mark_skipped, result 정하기, 충분하면 bundles, 다시 찾을 땐 query·search_tries
         generate_(s) generate(focus_chunks(s), ..., feedback=s.get("feedback", ""), page=s["page"]).model_dump()
         check_(s)    check(focus_chunks(s)) → 탈락이면 feedback·generate_tries, 시도 끝이면 result "버림"
@@ -115,7 +110,6 @@ def build_graph(
         review_(s)   decision = interrupt({...문제...}) → DB 갱신, 승인이면 mark_asked(concept, 오늘)
 
     조건 간선
-        START 다음: route_start(s) → "search" / "generate" (같은 개념 다음 묶음)
         judge 다음: route_judge(s)  → "generate" / "search" / END
         check 다음: route_check(s)  → "save" / "generate" / END
 
@@ -124,15 +118,15 @@ def build_graph(
     """
 
     def search(s: State) -> dict:
-        pool = candidates(s["target"]) if s.get("target") else []
-        if s.get("search_tries") or not pool:  # 다시 찾을 땐 출제 조각은 두고 검색 결과를 더함
+        pool = candidates(s["target"])
+        if s.get("search_tries"):  # 다시 찾을 땐 출제 조각은 두고 검색 결과를 더함
             ids = {ch["id"] for ch in pool}
             pool = pool + [ch for ch in find(s["query"]) if ch["id"] not in ids]
         return {"chunks": pool}
 
     def judge_(s: State) -> dict:
         """검색 루프 판단. 끝낼 일이면 result를 채운다 (route_judge가 END로)."""
-        j = judge(s["concept"], s["chunks"], client, s.get("target", ""))
+        j = judge(s["concept"], s["chunks"], client, s["target"])
         first = (
             {} if "precision" in s else {"precision": j.precision}
         )  # 다시 찾기 전 첫 검색의 정밀도만
@@ -225,7 +219,7 @@ def build_graph(
     graph.add_node("save", save)
     graph.add_node("review", review_)
 
-    graph.add_conditional_edges(START, route_start, ["search", "generate"])
+    graph.add_edge(START, "search")
     graph.add_edge("search", "judge")
     graph.add_conditional_edges("judge", route_judge, ["generate", "search", END])
     graph.add_edge("generate", "check")
@@ -237,42 +231,23 @@ def build_graph(
     return graph.compile(checkpointer=db.checkpointer(test))
 
 
-def route_start(state: State) -> str:
-    """처음 갈 곳. 같은 개념의 다음 묶음(bundles를 받아 옴)이면 판단 없이 generate, 아니면 search."""
-    return "generate" if state.get("bundles") else "search"
-
-
 def focus_chunks(state: State) -> list[dict]:
-    """이번 실행의 근거 조각 (bundles[focus], 노트 순서). 생성·검사·출처가 모두 이 조각만 본다."""
-    wanted = set(state["bundles"][state.get("focus", 0)])
+    """이번 실행의 근거 조각 (bundles[0], 노트 순서). 생성·검사·출처가 모두 이 조각만 본다."""
+    wanted = set(state["bundles"][0])
     return [ch for ch in state["chunks"] if ch["id"] in wanted]
 
 
-def ask(graph, concept: str, thread: str, metadata: dict, target: str = ""):
-    """개념 하나로 그래프를 돌린다. 실행마다 (thread, out)을 하나씩 내준다 (부른 쪽이 시간·호출을 실행마다 기록하게).
-
-    - 첫 실행: 후보 → 판단으로 조각 묶음(bundles)을 정하고 bundles[0]으로 질문
-    - bundles[1:]: 묶음마다 thread "개념#날짜#2", "#3"으로 다시. START에서 바로 generate (후보·판단은 첫 실행 것)
-    - 첫 실행이 노트 부족 / 개념 아님이면 bundles가 없어 한 번으로 끝
-    """
-
-    def run(t: str, state: dict) -> dict:
-        return graph.invoke(
-            {"concept": concept, "page": wiki_page(concept), "thread": t, **state},
-            # LangSmith 이름표: 화면에서 개념으로 찾고, thread로 검토 기록과 맞춰 보게
-            {
-                "configurable": {"thread_id": t},
-                "run_name": concept,
-                "metadata": {**metadata, "thread": t},
-            },
-        )
-
-    first = run(thread, {"query": concept, "target": target})
-    yield thread, first
-    bundles = first.get("bundles", [])
-    for i in range(1, len(bundles)):
-        t = f"{thread}#{i + 1}"
-        yield t, run(t, {"chunks": first["chunks"], "bundles": bundles, "focus": i})
+def ask(graph, concept: str, thread: str, metadata: dict, target: str) -> dict:
+    """이름표(concept)와 출제 조각(target)으로 그래프를 한 번 돌려 결과 State를 돌려준다."""
+    return graph.invoke(
+        {"concept": concept, "page": wiki_page(concept), "thread": thread, "query": concept, "target": target},
+        # LangSmith 이름표: 화면에서 개념으로 찾고, thread로 검토 기록과 맞춰 보게
+        {
+            "configurable": {"thread_id": thread},
+            "run_name": concept,
+            "metadata": {**metadata, "thread": thread},
+        },
+    )
 
 
 def route_judge(state: State) -> str:
@@ -414,10 +389,10 @@ def generate_batch(
         meter.start()  # 이번 실행의 Claude 호출만 남게 (스레드마다 따로)
         start = time.time()
         thread = f"{label}#{date.today().isoformat()}#{pos[target]}"
-        for t, out in ask(graph, label, thread, {"concept": label}, target):
-            result = "대기" if "__interrupt__" in out else out["result"]  # review에서 멈췄으면 검토 대기
-            record_run(conn, t, label, result, out, meter.calls, time.time() - start)
-            results.append({"concept": label, "result": result, "thread": t})
+        out = ask(graph, label, thread, {"concept": label}, target)
+        result = "대기" if "__interrupt__" in out else out["result"]  # review에서 멈췄으면 검토 대기
+        record_run(conn, thread, label, result, out, meter.calls, time.time() - start)
+        results.append({"concept": label, "result": result, "thread": thread})
 
     run_parallel(jobs(), work, lambda: sum(r["result"] == "대기" for r in results) >= count, workers)
     return results
@@ -509,7 +484,7 @@ if __name__ == "__main__":
     fake_index = {"퍼셉트론": "2026-11-16", "점수": "-", "XOR 게이트": "-", "GRU": "-", "패딩": "x"}
     me.page_sources = fake_sources.get
     me.page_path = lambda n: Path(__file__)  # 페이지가 있다고 치고
-    me.judge = lambda concept, chunks, client, target="": Judgment(  # 출제 조각 하나로 묶음
+    me.judge = lambda concept, chunks, client, target: Judgment(  # 출제 조각 하나로 묶음
         chunks=[ChunkJudge(id=ch["id"], relevant=True) for ch in chunks],
         bundles=[[target]],
         enough=True,
@@ -665,11 +640,11 @@ if __name__ == "__main__":
             continue
         reason = ""
         if answer == "r":
-            menu = "  ".join(f"{n} {r}" for n, r in enumerate(REJECT_REASONS, start=1))
+            menu = "  ".join(f"{n} {r}" for n, r in enumerate(REASONS, start=1))
             pick = input(f"반려 사유: {menu} → ").strip()
             reason = (
-                REJECT_REASONS[int(pick) - 1]
-                if pick.isdigit() and 1 <= int(pick) <= len(REJECT_REASONS)
+                REASONS[int(pick) - 1]
+                if pick.isdigit() and 1 <= int(pick) <= len(REASONS)
                 else "기타"
             )
             detail = input(
