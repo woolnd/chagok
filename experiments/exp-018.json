@@ -1,0 +1,13 @@
+{
+  "name": "exp-018",
+  "changed": "병렬 생성 (#60: 4개 동시, run_parallel). 나머지는 exp-017과 같음",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4
+}
