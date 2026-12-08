@@ -31,17 +31,12 @@ from langsmith import (
     traceable,
 )  # Claude 호출을 LangSmith에 기록 (LANGSMITH_TRACING이 꺼져 있으면 아무 일 안 함)
 
-# 모델별 100만 토큰당 가격 (입력, 출력) 달러. 모델을 바꾸면 여기만 더한다
+# 모델별 100만 토큰당 가격 달러. 모델을 바꾸면 여기만 더한다
 # ponytail: Haiku 5.5는 입력 10만 토큰 넘는 요청이 더 비싸지만, 우리 요청은 그보다 훨씬 작아서 한 가격으로
+# (입력, 출력, 캐시 쓰기 5분, 캐시 읽기). 공식 가격표 2026-12-08 확인 (#58)
 PRICES = {
-    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
 }
-# TODO(#58): 캐시 가격 (100만 토큰당, 캐시 쓰기, 캐시 읽기) 달러. 모델마다
-#   - 쓰기 = 입력 가격 × 1.25 (5분 캐시), 읽기 = 입력 가격 × 0.1 안팎
-#   - Haiku 5.5 캐시 읽기 가격은 공식 가격표에서 확인해서 채우기 (Opus·Sonnet 5.5는 0.05배라 모델마다 다름)
-#   - PRICES 튜플을 4칸으로 늘릴지, CACHE_PRICES를 따로 둘지 고르기
-#     (experiment.py:78이 `cfg[key] in PRICES`로 모델 확인만 하니 어느 쪽이든 그대로 동작)
-# CACHE_PRICES = {"claude-haiku-5-5": (쓰기, 읽기)}
 
 
 class Meter:
@@ -78,19 +73,18 @@ class Meter:
         return response
 
 
-def cost(calls: list[tuple[str, int, int]]) -> float:
-    """호출 목록 → 달러. 모델마다 PRICES의 (입력, 출력) 가격 × 토큰 / 1,000,000을 더한다.
-
-    TODO(#58): calls가 5칸이 되면
-      - 반복문 풀기를 (model, input_tokens, output_tokens, cache_write, cache_read)로
-      - 캐시 쓰기 × 쓰기 가격 + 캐시 읽기 × 읽기 가격을 더하기
-      - 타입 힌트 list[tuple[str, int, int]] → 5칸으로 (record_run 인자도)
-    """
+def cost(calls: list[tuple[str, int, int, int, int]]) -> float:
+    """호출 목록 → 달러. 모델마다 PRICES의 (입력, 출력, 캐시 쓰기, 캐시 읽기) 가격 × 토큰 / 1,000,000을 더한다."""
     total = 0.0
 
-    for model, input_tokens, output_tokens in calls:
-        price_in, price_out = PRICES[model]
-        total += ((price_in * input_tokens) + (price_out * output_tokens)) / 1_000_000
+    for model, input_tokens, output_tokens, cache_write, cache_read in calls:
+        price_in, price_out, price_write, price_read = PRICES[model]
+        total += (
+            price_in * input_tokens
+            + price_out * output_tokens
+            + price_write * cache_write
+            + price_read * cache_read
+        ) / 1_000_000
     return total
 
 
@@ -100,7 +94,7 @@ def record_run(
     concept: str,
     result: str,
     out: dict,
-    calls: list[tuple[str, int, int]],
+    calls: list[tuple[str, int, int, int, int]],
     seconds: float,
 ) -> None:
     """그래프 실행 하나를 runs에 한 줄로 넣는다.
@@ -221,7 +215,10 @@ if __name__ == "__main__":
     #   - 아래 기존 assert·record_run의 calls도 5칸으로
 
     # 2. cost: 100만 토큰당 가격
-    assert cost([(H, 3000, 400)]) == 0.0005 and cost([]) == 0.0
+    assert cost([(H, 3000, 400, 0, 0)]) == 0.0005 and cost([]) == 0.0
+    # 캐시: 읽기 100만 = $0.01, 쓰기 100만 = $0.125
+    assert round(cost([(H, 0, 0, 0, 1_000_000)]), 6) == 0.01
+    assert round(cost([(H, 0, 0, 1_000_000, 0)]), 6) == 0.125
 
     # 3. runs 기록 → summary (실패한 실행 비용·시간도 만든 문제에 얹음). Neon 시험용 브랜치
     from chagok import db
@@ -235,7 +232,7 @@ if __name__ == "__main__":
         "퍼셉트론",
         "대기",
         {"generate_tries": 1},
-        [(H, 3000, 400), (H, 5000, 600)],
+        [(H, 3000, 400, 0, 0), (H, 5000, 600, 0, 0)],
         41.5,
     )
     record_run(
@@ -244,11 +241,11 @@ if __name__ == "__main__":
         "GAN",
         "노트 부족",
         {"search_tries": 2},
-        [(H, 1200, 200)] * 3,
+        [(H, 1200, 200, 0, 0)] * 3,
         15.0,
     )
-    record_run(conn, "점수#", "점수", "개념 아님", {}, [(H, 1000, 200)], 6.0)
-    record_run(conn, "ReLU#", "ReLU", "대기", {}, [(H, 4000, 400)], 28.0)
+    record_run(conn, "점수#", "점수", "개념 아님", {}, [(H, 1000, 200, 0, 0)], 6.0)
+    record_run(conn, "ReLU#", "ReLU", "대기", {}, [(H, 4000, 400, 0, 0)], 28.0)
     r = summary(conn, ["퍼셉트론#", "GAN#", "점수#", "ReLU#"])
     assert (r["runs"], r["made"]) == (4, 2)
     assert (
