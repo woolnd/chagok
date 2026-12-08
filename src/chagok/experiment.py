@@ -165,6 +165,7 @@ def scores(results: list[dict], grades: list, ops_summary: dict, search: dict) -
         "cost_per_question": ops_summary["cost_per_question"] or 0.0,
         "seconds_per_question": ops_summary["seconds_per_question"] or 0.0,
         "input_tokens_per_question": ops_summary["input_tokens_per_question"] or 0.0,
+        "cache_read_rate": ops_summary["cache_read_rate"] or 0.0,  # 캐시에서 읽은 입력 비율 (#58)
         **search,
     }
 
