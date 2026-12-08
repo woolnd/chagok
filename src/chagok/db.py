@@ -44,7 +44,8 @@ def setup(conn: psycopg.Connection) -> None:
                points, status, reason, created, reviewed, sent, sources (TEXT)
     runs:      id (identity), thread, concept, result (TEXT), search_tries, generate_tries, calls,
                input_tokens, output_tokens (INTEGER), cost, seconds (DOUBLE PRECISION), created (TEXT),
-               cache_write_tokens, cache_read_tokens (INTEGER, #58에서 추가. 그 전 줄은 NULL)
+               cache_write_tokens, cache_read_tokens (INTEGER), cost_no_cache (DOUBLE PRECISION)
+               — #58에서 추가. 그 전 줄은 NULL
     """
     conn.execute("""
         CREATE TABLE IF NOT EXISTS questions (
@@ -66,7 +67,8 @@ def setup(conn: psycopg.Connection) -> None:
     # 캐시 칸 (#58): CREATE TABLE IF NOT EXISTS는 이미 있는 표를 그대로 두니 칸은 따로 더한다
     conn.execute(
         "ALTER TABLE runs ADD COLUMN IF NOT EXISTS cache_write_tokens INTEGER, "
-        "ADD COLUMN IF NOT EXISTS cache_read_tokens INTEGER"
+        "ADD COLUMN IF NOT EXISTS cache_read_tokens INTEGER, "
+        "ADD COLUMN IF NOT EXISTS cost_no_cache DOUBLE PRECISION"
     )
 
 

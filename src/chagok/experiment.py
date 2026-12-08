@@ -166,6 +166,7 @@ def scores(results: list[dict], grades: list, ops_summary: dict, search: dict) -
         "seconds_per_question": ops_summary["seconds_per_question"] or 0.0,
         "input_tokens_per_question": ops_summary["input_tokens_per_question"] or 0.0,
         "cache_read_rate": ops_summary["cache_read_rate"] or 0.0,  # 캐시에서 읽은 입력 비율 (#58)
+        "cache_saving": ops_summary["cache_saving"] or 0.0,  # 같은 실행 기준 캐시 절감률 (#58)
         **search,
     }
 
@@ -174,12 +175,18 @@ def report_line(cfg: dict, s: dict) -> str:
     """보고서 한 줄. 결론 칸은 비워 두고 직접 쓴다.
 
     | exp-000 | 기준선 | 0.75 (21/28) | R@1 0.97 · 정밀도 0.63 · 근거 1.00 · 다시 만듦 0.10 | $0.0028 | 17초 |  |
+    캐시를 쓰면 (#58) 달라진 다른 지표 칸 끝에 "캐시 읽음 0.34 · 캐시 절감 14%"
     """
+    cache = (
+        f" · 캐시 읽음 {s['cache_read_rate']:.2f} · 캐시 절감 {s['cache_saving']:.0%}"
+        if s.get("cache_read_rate")
+        else ""
+    )
     return (
         f"| {cfg['name']} | {cfg['changed']} "
         f"| {s['approval']:.2f} ({s['approved']}/{s['made']}) "
         f"| R@1 {s['recall@1']:.2f} · 정밀도 {s['precision']:.2f} · 근거 {s['grounded_rate']:.2f}"
-        f" · 다시 만듦 {s['regenerate_rate']:.2f} · 입력 토큰 {s['input_tokens_per_question']:,.0f} · 조각 {s['chunks']}개 "
+        f" · 다시 만듦 {s['regenerate_rate']:.2f} · 입력 토큰 {s['input_tokens_per_question']:,.0f} · 조각 {s['chunks']}개{cache} "
         f"| ${s['cost_per_question']:.4f} | {s['seconds_per_question']:.0f}초 |  |"
     )
 

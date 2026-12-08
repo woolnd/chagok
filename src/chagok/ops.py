@@ -73,12 +73,19 @@ class Meter:
         return response
 
 
-def cost(calls: list[tuple[str, int, int, int, int]]) -> float:
-    """호출 목록 → 달러. 모델마다 PRICES의 (입력, 출력, 캐시 쓰기, 캐시 읽기) 가격 × 토큰 / 1,000,000을 더한다."""
+def cost(calls: list[tuple[str, int, int, int, int]], cache: bool = True) -> float:
+    """호출 목록 → 달러. 모델마다 PRICES의 (입력, 출력, 캐시 쓰기, 캐시 읽기) 가격 × 토큰 / 1,000,000을 더한다.
+
+    - cache=False: 캐시 쓰기·읽기 토큰도 보통 입력 가격으로 = 캐시가 없었으면 냈을 돈.
+      캐시는 토큰 수를 바꾸지 않고 가격만 바꾸므로, 같은 실행을 두 가격으로 비교하면
+      개념 수·다시 만들기에 흔들리지 않는 캐시 절감률이 나온다 (#58)
+    """
     total = 0.0
 
     for model, input_tokens, output_tokens, cache_write, cache_read in calls:
         price_in, price_out, price_write, price_read = PRICES[model]
+        if not cache:
+            price_write = price_read = price_in
         total += (
             price_in * input_tokens
             + price_out * output_tokens
@@ -105,8 +112,8 @@ def record_run(
     """
     conn.execute(
         "INSERT INTO runs (thread, concept, result, search_tries, generate_tries, "
-        "calls, input_tokens, output_tokens, cost, seconds, created, cache_write_tokens, cache_read_tokens) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "calls, input_tokens, output_tokens, cost, seconds, created, cache_write_tokens, cache_read_tokens, "
+        "cost_no_cache) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             thread,
             concept,
@@ -121,6 +128,7 @@ def record_run(
             date.today().isoformat(),
             sum(c[3] for c in calls),  # 캐시 쓰기 합
             sum(c[4] for c in calls),  # 캐시 읽기 합
+            cost(calls, cache=False),  # 캐시가 없었으면 냈을 돈
         ),
     )
     conn.commit()
@@ -135,6 +143,7 @@ def summary(conn: psycopg.Connection, threads: list[str]) -> dict:
         "seconds_per_question": 전체 시간 ÷ 만든 문제 수,
         "input_tokens_per_question": 전체 입력 토큰 (캐시 안 됨 + 쓰기 + 읽기) ÷ 만든 문제 수,
         "cache_read_rate": 캐시 읽기 ÷ 전체 입력 토큰 (0이면 캐시가 안 맞은 것),
+        "cache_saving": 1 − 비용 합 ÷ 캐시가 없었으면 냈을 비용 합 (같은 실행 기준 캐시 절감률),
         "regenerate_rate": 다시 만든 적 있는 실행 ÷ 생성까지 간 실행,
         "research_rate": 다시 찾은 적 있는 실행 ÷ 전체 실행,
     }
@@ -143,7 +152,8 @@ def summary(conn: psycopg.Connection, threads: list[str]) -> dict:
     """
     rows = conn.execute(
         "SELECT result, search_tries, generate_tries, cost, seconds, input_tokens, "
-        "COALESCE(cache_write_tokens, 0), COALESCE(cache_read_tokens, 0) "  # #58 전 줄은 NULL → 0
+        "COALESCE(cache_write_tokens, 0), COALESCE(cache_read_tokens, 0), "  # #58 전 줄은 NULL → 0
+        "COALESCE(cost_no_cache, cost) "  # #58 전 줄은 캐시가 없었으니 비용 그대로
         "FROM runs WHERE thread = ANY(%s)",
         (threads,),  # 리스트를 통째로 넘김
     ).fetchall()
@@ -159,6 +169,7 @@ def summary(conn: psycopg.Connection, threads: list[str]) -> dict:
         "seconds_per_question": sum(r[4] for r in rows) / made if made else None,
         "input_tokens_per_question": total_input / made if made else None,
         "cache_read_rate": sum(r[7] for r in rows) / total_input if total_input else None,
+        "cache_saving": 1 - sum(r[3] for r in rows) / sum(r[8] for r in rows) if sum(r[8] for r in rows) else None,
         "regenerate_rate": (
             sum(r[2] > 0 for r in generated) / len(generated) if generated else None
         ),
@@ -212,6 +223,8 @@ if __name__ == "__main__":
     # 캐시: 읽기 100만 = $0.01, 쓰기 100만 = $0.125
     assert round(cost([(H, 0, 0, 0, 1_000_000)]), 6) == 0.01
     assert round(cost([(H, 0, 0, 1_000_000, 0)]), 6) == 0.125
+    # 캐시가 없었으면: 쓰기·읽기도 입력 가격 ($0.10)
+    assert round(cost([(H, 0, 0, 1_000_000, 1_000_000)], cache=False), 6) == 0.2
 
     # 3. runs 기록 → summary (실패한 실행 비용·시간도 만든 문제에 얹음). Neon 시험용 브랜치
     from chagok import db
@@ -252,11 +265,14 @@ if __name__ == "__main__":
         summary(conn, ["GAN#"])["cost_per_question"] is None
     )  # 만든 문제가 없으면 None
     assert r["input_tokens_per_question"] == 8300 and r["cache_read_rate"] == 0.0  # 캐시 없으면 지금과 같음
+    assert r["cache_saving"] == 0.0
 
     # 캐시: 입력 토큰은 세 칸 합, 캐시 읽은 비율 = 읽기 ÷ 세 칸 합
     record_run(conn, "캐시#", "캐시", "대기", {}, [(H, 1000, 400, 1000, 0), (H, 1000, 400, 0, 2000)], 10.0)
     c = summary(conn, ["캐시#"])
     assert c["input_tokens_per_question"] == 5000 and c["cache_read_rate"] == 0.4
+    # 비용 (2000·0.10 + 800·0.50 + 1000·0.125 + 2000·0.01) / 100만 vs 캐시 없으면 (5000·0.10 + 800·0.50) / 100만
+    assert round(c["cache_saving"], 4) == round(1 - 0.000745 / 0.0009, 4)
     db.reset()
     print(r)
     print("OK")
