@@ -38,8 +38,10 @@
     - 멈춘 흐름과 문제 표는 Neon(Postgres) 하나에 (db.py). 주말 검토(맥)와 평일 메일(GitHub Actions)이 같은 DB를 봄
 """
 
+import threading  # 병렬로 일을 꺼낼 때 잠금 (#60)
 import time  # 실행마다 걸린 시간 (운영 지표)
-from collections.abc import Callable  # find 함수 타입
+from collections.abc import Callable, Iterator  # find 함수 타입, 병렬로 꺼낼 일
+from concurrent.futures import ThreadPoolExecutor  # 문제 병렬 생성 (#60)
 from datetime import date  # 만든 날·검토한 날
 from typing import TypedDict  # State
 
@@ -59,6 +61,7 @@ from chagok.retrieve import judge
 from chagok.search import is_hit  # 조각 id 비교 (## ↔ ###)
 from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, page_path, page_sources, wiki_page
 
+WORKERS = 4  # 동시에 만드는 문제 수 (#60). Claude 응답을 기다리는 시간이 대부분이라 스레드로 충분
 REJECT_REASONS = REASONS  # 내 반려 사유 = 판정 기준 이름 (평가셋 사유 칸과 같은 말)
 
 
@@ -361,8 +364,30 @@ def pick_label(names: list[str], used: set[str], index: dict[str, str]) -> str:
     return min(names, key=lambda n: (n in used, index[n]))
 
 
+def run_parallel(jobs: Iterator, work: Callable, done: Callable[[], bool], workers: int = WORKERS) -> None:
+    """jobs를 workers개가 동시에 하나씩 꺼내 work(job)로 돌린다. done()이 참이면 새 일은 안 꺼냄 (#60)
+
+    - 일을 꺼내는 것만 잠금 안에서 (이름표 고르기처럼 순서가 필요한 일은 jobs 안에서 하면 됨)
+    - 이미 돌고 있는 일은 끝까지 → 문제가 count보다 최대 workers-1개 넘칠 수 있음 (넘친 건 다음 검토)
+    - 한 스레드에서 에러가 나면 그대로 다시 던짐
+    """
+    lock = threading.Lock()
+
+    def loop():
+        while True:
+            with lock:
+                job = None if done() else next(jobs, None)
+            if job is None:
+                return
+            work(job)
+
+    with ThreadPoolExecutor(workers) as pool:
+        for f in [pool.submit(loop) for _ in range(workers)]:
+            f.result()
+
+
 def generate_batch(
-    count: int, graph, conn: psycopg.Connection, meter: Meter, chunks: list[dict]
+    count: int, graph, conn: psycopg.Connection, meter: Meter, chunks: list[dict], workers: int = WORKERS
 ) -> list[dict]:
     """오래 안 나온 조각부터 이름표를 붙여 ask로 돌려 검토 대기 문제를 count개 채운다 (#60).
 
@@ -370,25 +395,31 @@ def generate_batch(
     - 노트 부족 / 개념 아님 / 버림이면 다음 조각으로 넘어가 개수를 채운다
     - 대기 중인 조각(지난번에 만들고 검토 안 한 것)은 날짜가 최근이라 줄 뒤로 밀림
     - 실행마다 운영 지표를 runs에 기록 (meter: build_graph에 넘긴 것과 같은 Meter. 실패한 실행도)
-    출력: 실행마다 [{"concept": 이름표, "result": ..., "thread": ...}, ...]
+    - workers개를 동시에 (run_parallel). 같은 차례의 조각은 서로 다르고 앞뒤도 아니라 서로의 질문을 볼 필요 없음
+    출력: 실행마다 [{"concept": 이름표, "result": ..., "thread": ...}, ...] (끝난 순서)
     """
     index = load_index()
     concepts = chunk_concepts(chunks, index)
     pos = {ch["id"]: i for i, ch in enumerate(chunks)}
-    results, made, used = [], 0, set()
-    for ch in chunk_order(chunks, concepts, chunk_last_asked(conn, chunks)):
-        if made >= count:
-            break
-        label = pick_label(concepts[ch["id"]], used, index)
-        used.add(label)
-        meter.calls.clear()  # 이번 실행의 Claude 호출만 남게
+    results, used = [], set()
+
+    def jobs():  # 조각 순서대로 이름표를 붙여 하나씩 (run_parallel이 잠금 안에서 꺼냄)
+        for ch in chunk_order(chunks, concepts, chunk_last_asked(conn, chunks)):
+            label = pick_label(concepts[ch["id"]], used, index)
+            used.add(label)
+            yield ch["id"], label
+
+    def work(job):
+        target, label = job
+        meter.start()  # 이번 실행의 Claude 호출만 남게 (스레드마다 따로)
         start = time.time()
-        thread = f"{label}#{date.today().isoformat()}#{pos[ch['id']]}"
-        for t, out in ask(graph, label, thread, {"concept": label}, ch["id"]):
+        thread = f"{label}#{date.today().isoformat()}#{pos[target]}"
+        for t, out in ask(graph, label, thread, {"concept": label}, target):
             result = "대기" if "__interrupt__" in out else out["result"]  # review에서 멈췄으면 검토 대기
             record_run(conn, t, label, result, out, meter.calls, time.time() - start)
             results.append({"concept": label, "result": result, "thread": t})
-            made += result == "대기"
+
+    run_parallel(jobs(), work, lambda: sum(r["result"] == "대기" for r in results) >= count, workers)
     return results
 
 
@@ -512,7 +543,7 @@ if __name__ == "__main__":
     app = me.build_graph(
         lambda q: [], [], fake_meter, conn, test=True, candidates=lambda t: me.near_chunks(fake_chunks, t)
     )
-    made = me.generate_batch(2, app, conn, fake_meter, fake_chunks)
+    made = me.generate_batch(2, app, conn, fake_meter, fake_chunks, workers=1)  # 순서를 보려고 하나씩
     assert [(r["concept"], r["result"]) for r in made] == [
         ("점수", "개념 아님"),
         ("GRU", "대기"),
@@ -521,7 +552,7 @@ if __name__ == "__main__":
     assert skipped == ["점수"] and made[1]["thread"].endswith("#3")  # thread 끝 = 조각 번호
     assert [r[0] for r in conn.execute("SELECT sources FROM questions ORDER BY id").fetchall()] == ["b1", "a3"]
     # 대기 중인 b1·a3은 줄 뒤로, 점수가 빠져 a1 이름표는 퍼셉트론
-    again = me.generate_batch(1, app, conn, fake_meter, fake_chunks)
+    again = me.generate_batch(1, app, conn, fake_meter, fake_chunks, workers=1)
     assert [(r["concept"], r["result"]) for r in again] == [("퍼셉트론", "대기")], again
     # 운영 지표: 실행 4번(개념 아님 1 + 대기 3) 모두 runs에 기록
     ops = summary(conn, [r["thread"] for r in made + again])
@@ -537,6 +568,28 @@ if __name__ == "__main__":
     assert conn.execute(
         "SELECT status, reason FROM questions WHERE id = %s", (second,)
     ).fetchone() == ("반려", "너무 쉬움")
+    conn.close()
+    db.reset()
+
+    # 병렬 (#60): 3개를 동시에 → 결과는 하나씩과 같고, 호출 기록은 실행마다 따로 (생성 AI가 개념 글자 수만큼 토큰을 쓴다고 치고)
+    from types import SimpleNamespace
+
+    fake_index.update({"점수": "-", "GRU": "-"})
+    usage = lambda n: SimpleNamespace(input_tokens=n, output_tokens=0, cache_creation_input_tokens=0, cache_read_input_tokens=0)
+    par_meter = Meter(SimpleNamespace(messages=SimpleNamespace(parse=lambda **kw: SimpleNamespace(usage=usage(kw["n"])))))
+
+    def fake_generate(concept, chunks, examples, client, **_):
+        client.messages.parse(model="claude-haiku-5-5", n=len(concept))
+        time.sleep(0.1)  # 실행이 겹치게
+        return Question(question="Q", answer="A", points=["p"])
+
+    me.generate = fake_generate
+    conn = db.connect(test=True)
+    db.setup(conn)
+    app = me.build_graph(lambda q: [], [], par_meter, conn, test=True, candidates=lambda t: me.near_chunks(fake_chunks, t))
+    par = me.generate_batch(5, app, conn, par_meter, fake_chunks, workers=3)
+    assert sorted((r["concept"], r["result"]) for r in par) == [("GRU", "대기"), ("XOR 게이트", "대기"), ("점수", "개념 아님")], par
+    assert dict(conn.execute("SELECT concept, input_tokens FROM runs WHERE result = '대기'").fetchall()) == {"GRU": 3, "XOR 게이트": 7}
     conn.close()
     db.reset()
     (

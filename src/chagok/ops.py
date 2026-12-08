@@ -4,7 +4,7 @@
     Meter(client)       Claude 클라이언트를 한 겹 감싼다. generate·check·judge는 그대로 두고,
                         messages.parse를 부를 때마다 (모델, 입력 토큰, 출력 토큰)을 적어 둔다
       │
-    generate_batch      개념마다: meter.calls 비우기 → 시간 재기 → 그래프 실행 → record_run
+    generate_batch      실행마다: meter.start() → 시간 재기 → 그래프 실행 → record_run
       │
     runs 표             그래프 실행 하나 = 한 줄 (실패한 실행도. 비용은 들었으니까)
       ▼
@@ -24,6 +24,7 @@
     → 전체 입력 = 세 칸의 합, 캐시 읽은 비율 = 캐시 읽기 ÷ 전체 입력 (캐시가 맞았는지 보는 지표)
 """
 
+from contextvars import ContextVar  # 호출 기록을 실행(스레드)마다 따로 (#60 병렬)
 from datetime import date  # 실행한 날
 
 import psycopg  # Neon(Postgres) 연결 타입
@@ -49,12 +50,22 @@ class Meter:
 
     - self.messages = self 로 두면 meter.messages.parse(...)가 아래 parse를 부른다
     - parse는 진짜 client.messages.parse를 그대로 불러 결과를 돌려주고, response.usage만 적는다
+    - calls는 실행(스레드)마다 따로 (#60 병렬): 실행을 시작할 때 start()로 새 목록을 만들면,
+      LangGraph 노드·LangSmith 기록이 contextvars를 복사해도 같은 목록에 쌓인다. start() 없이 쓰면 LookupError
     """
 
     def __init__(self, client):
         self.client = client
         self.messages = self
-        self.calls = []
+        self._calls = ContextVar(f"calls-{id(self)}")
+
+    def start(self) -> None:
+        """실행 시작: 이 스레드의 호출 목록을 새로 만든다."""
+        self._calls.set([])
+
+    @property
+    def calls(self) -> list:
+        return self._calls.get()
 
     @traceable(run_type="llm", name="Claude")
     def parse(self, **kwargs):
@@ -200,6 +211,7 @@ if __name__ == "__main__":
         )
 
     meter = Meter(SimpleNamespace(messages=SimpleNamespace(parse=fake_parse)))
+    meter.start()
     response = meter.messages.parse(model=H, system="s", max_tokens=10)
     assert meter.messages is meter and response.parsed_output == "결과"
     assert meter.calls == [(H, 3000, 400, 500, 2000)] and set(received) == {
@@ -215,6 +227,7 @@ if __name__ == "__main__":
         )
     )
     meter2 = Meter(SimpleNamespace(messages=SimpleNamespace(parse=lambda **kw: no_cache)))
+    meter2.start()
     meter2.messages.parse(model=H)
     assert meter2.calls == [(H, 3000, 400, 0, 0)]
 

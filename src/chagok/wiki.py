@@ -33,6 +33,7 @@
 
 import json  # 위키 그래프 데이터 (docs/graph.json)
 import re  # 소제목 꺼내기
+import threading  # 목차를 여러 스레드가 동시에 고치지 않게 (#60 병렬)
 from pathlib import Path  # 페이지 경로
 
 import anthropic  # Claude API
@@ -544,11 +545,15 @@ def mark_skipped(name: str) -> None:
     mark_asked(name, SKIP)
 
 
+INDEX_LOCK = threading.Lock()
+
+
 def mark_asked(name: str, date: str) -> None:
-    """문제를 낸 개념의 목차 날짜를 바꾼다."""
-    index = load_index()
-    index[name] = date
-    save_index(index)
+    """문제를 낸 개념의 목차 날짜를 바꾼다. 병렬 생성 중 "개념 아님"(x)이 동시에 나와도 안 덮어쓰게 잠금"""
+    with INDEX_LOCK:
+        index = load_index()
+        index[name] = date
+        save_index(index)
 
 
 if __name__ == "__main__":
