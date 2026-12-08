@@ -1,7 +1,7 @@
 """채점 AI: 내 주말 검토를 흉내 내 승인할지 반려할지 추정한다 (반려 이유는 글로).
 
 흐름
-    문제 (질문, 모범 답안, 채점 포인트) + 출처 노트 조각 + 같은 개념의 지난 질문 + 내 판정 예시 (pick_shots)
+    문제 (질문, 모범 답안, 채점 포인트) + 출처 노트 조각 + 같은 조각으로 만든 지난 질문 + 내 판정 예시 (pick_shots)
       │ grade            채점 AI → Grade (판정, 확신도, 이유)
       ▼
     approval_rate        여러 문제의 추정 승인율 (북극성 지표 추정)
@@ -24,10 +24,11 @@ from pathlib import Path  # 예시 파일 경로
 from typing import Literal  # 판정 선택지
 
 import anthropic  # Claude API
-import psycopg  # Neon(Postgres) 연결 타입 (같은 개념의 지난 질문)
+import psycopg  # Neon(Postgres) 연결 타입 (같은 조각으로 만든 지난 질문)
 from pydantic import BaseModel  # 출력 형식 (판정)
 
 from chagok.generate import MAX_TOKENS, format_chunks
+from chagok.search import is_hit  # 같은 조각인지 (## ↔ ###)
 from chagok.wiki import key_points  # 채점 기준: 이 개념에서 꼭 물어야 할 것
 
 GRADE_MODEL = "claude-haiku-5-5"
@@ -44,7 +45,7 @@ CRITERIA = """질문
 - 분명함: 한 번 읽고 무엇을 답할지 바로 떠오르는 질문 (반려: 돌려 말함, "~와 비교하여"·"~를 중심으로" 같은 조건이 겹침, 다른 것과 헷갈리는 이름)
 - 개념: [개념]의 기본(무엇이고 어떻게 동작하는지)을 묻는 질문, [이 개념의 핵심 포인트] 중 하나 이상 (반려: 다른 개념, 핵심 포인트 밖의 세부, 쓰이는 분야만, 질문이 답을 먼저 말함)
 - 난이도: 기본만, 말로 1분 안에 (반려: 세부 사실·숫자, 어려운 세부 동작, 설명에 필요 없는 다른 개념 엮기)
-- 중복: 같은 개념의 지난 질문과 같은 내용이면 반려
+- 중복: 같은 조각으로 만든 지난 질문과 같은 내용이면 반려 (개념 이름이 달라도)
 답안
 - 근거: 노트와 같은 내용만 (반려: 노트에 없거나 노트와 다른 내용)
 - 맞춤: 묻는 것의 핵심을 먼저, 빠짐없이 (반려: 핵심이 빠지거나 뒤에 묻힘)
@@ -166,15 +167,15 @@ def label_of(verdict: str, reason: str, grounded: str = "", clear: str = "") -> 
 
 
 def previous_questions(
-    conn: psycopg.Connection, concept: str, question: str
+    conn: psycopg.Connection, sources: list[str], question: str
 ) -> list[str]:
-    """같은 개념으로 전에 만든 질문들 (승인·대기·보낸 것). 지금 문제는 뺀다. "중복" 판단용."""
+    """같은 조각으로 전에 만든 질문들 (승인·대기). 지금 문제는 뺀다. "중복" 판단용 (#60: 개념 이름이 달라도 같은 조각이면)."""
     rows = conn.execute(
-        "SELECT question FROM questions "
-        "WHERE concept = %s AND question != %s AND status IN ('승인', '대기')",
-        (concept, question),
+        "SELECT question, sources FROM questions "
+        "WHERE question != %s AND status IN ('승인', '대기')",
+        (question,),
     ).fetchall()
-    return [r[0] for r in rows]
+    return [q for q, past in rows if any(is_hit(s, (past or "").split("\n")) for s in sources)]
 
 
 def pick_shots(labeled: list[dict], concept: str) -> list[dict]:
@@ -211,7 +212,7 @@ def grade(
       같은 개념 예시를 빼는 건 그대로 (평가셋 문제의 내 판정을 보여주지 않게) → 그 개념만 캐시를 놓침
     - user = [이 개념의 핵심 포인트] points (wiki.key_points, 없으면 칸을 뺌)
              + [노트 조각] format_chunks(chunks)
-             + [같은 개념의 지난 질문] (없으면 "없음") + [문제] 개념·질문·모범 답안·채점 포인트
+             + [같은 조각으로 만든 지난 질문] (없으면 "없음") + [문제] 개념·질문·모범 답안·채점 포인트
     - output_format=Grade, stop_reason 확인 (generate와 같음)
     - ponytail: Jev와 비교할 때는 이 함수와 같은 모양(Grade를 돌려줌)의 grade_jev를 하나 더 만든다
     """
@@ -234,7 +235,7 @@ def grade(
         user += "[이 개념의 핵심 포인트]\n" + "\n".join(f"- {p}" for p in points) + "\n\n"
     user += (
         f"[노트 조각]\n{format_chunks(chunks)}\n\n"
-        f"[같은 개념의 지난 질문]\n{chr(10).join(f'- {q}' for q in previous) or '없음'}\n\n"
+        f"[같은 조각으로 만든 지난 질문]\n{chr(10).join(f'- {q}' for q in previous) or '없음'}\n\n"
         f"[문제]\n"
         f"개념: {item['concept']}\n"
         f"질문: {item['question']}\n"
@@ -349,7 +350,7 @@ if __name__ == "__main__":
             grade(
                 it,
                 found,
-                previous_questions(conn, it["concept"], it["question"]),
+                previous_questions(conn, it["sources"], it["question"]),
                 client,
                 shots,
                 key_points(it["concept"]),

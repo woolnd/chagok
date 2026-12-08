@@ -72,18 +72,18 @@ class Judgment(BaseModel):
         return count / len(self.chunks)
 
 
-def judge(concept: str, chunks: list[dict], client: anthropic.Anthropic) -> Judgment:
+def judge(concept: str, chunks: list[dict], client: anthropic.Anthropic, target: str = "") -> Judgment:
     """개념 + 조각 → AI → Judgment (조각 id를 맞춰 정리해서).
 
     - system=RETRIEVE_SYSTEM, user 메시지 = 개념 + format_chunks(조각)
     - client.messages.parse(..., output_format=Judgment), generate와 같은 stop_reason 확인
     - 조각이 많으면(위키 출처 + 앞뒤, 20개 안팎) AI가 일부를 빼먹거나 id를 줄여 쓴다 → tidy로 맞춤
+    - target: 출제할 조각 id (#60). 있으면 그 조각을 반드시 넣은 묶음 하나만
     """
-    user = (
-        f"[개념]\n{concept}\n\n"
-        f"[노트 조각]\n{format_chunks(chunks)}\n\n"
-        f'위 노트 조각으로 "{concept}" 조각 묶음을 정하라.'
-    )
+    ask = f'위 노트 조각으로 "{concept}" 조각 묶음을 정하라.'
+    if target:
+        ask += f"\n묶음은 하나만, 출제 조각 [{target}]을 반드시 넣는다."
+    user = f"[개념]\n{concept}\n\n[노트 조각]\n{format_chunks(chunks)}\n\n{ask}"
     response = client.messages.parse(
         model=RETRIEVE_MODEL,
         max_tokens=MAX_TOKENS,
@@ -93,15 +93,16 @@ def judge(concept: str, chunks: list[dict], client: anthropic.Anthropic) -> Judg
     )
     if response.stop_reason in ("refusal", "max_tokens"):
         raise RuntimeError(f"{concept}: 검색 판단 실패 ({response.stop_reason})")
-    return tidy(response.parsed_output, [ch["id"] for ch in chunks])
+    return tidy(response.parsed_output, [ch["id"] for ch in chunks], target)
 
 
-def tidy(j: Judgment, ids: list[str]) -> Judgment:
+def tidy(j: Judgment, ids: list[str], target: str = "") -> Judgment:
     """AI 판단의 조각 id를 실제 조각 id로 맞춘다.
 
     - 그대로 있으면 그대로, 없으면 마지막 소제목이 같은 조각으로 (AI가 id를 줄여 쓸 때), 그래도 없으면 버림
     - chunks: 조각마다 하나씩 (빠진 조각은 관련 없음으로) → 문맥 정밀도의 분모가 찾아온 조각 수
     - bundles: 한 조각은 한 묶음에만, 빈 묶음은 빼고, 최대 MAX_QUESTIONS개. enough는 묶음이 있을 때만
+    - target이 있으면 그 조각이 든 묶음 하나만. 없으면 출제 조각이 관련 있을 때 그 조각 하나로 (#60)
     """
     tail = {i.split(" > ")[-1]: i for i in ids}
 
@@ -116,6 +117,8 @@ def tidy(j: Judgment, ids: list[str]) -> Judgment:
         if g:
             used.update(g)
             bundles.append(g)
+    if target:
+        bundles = [g for g in bundles if target in g][:1] or ([[target]] if target in relevant else [])
     j.bundles = bundles[:MAX_QUESTIONS]
     j.enough = j.enough and bool(j.bundles)
     return j
@@ -133,4 +136,9 @@ if __name__ == "__main__":
                       enough=True, missing="", new_query="", is_concept=True), ids)
     assert [c.relevant for c in j.chunks] == [True, False, False] and j.bundles == [[ids[0]], [ids[2]]] and j.enough
     assert not tidy(Judgment(chunks=[], bundles=[["없는 것"]], enough=True, missing="", new_query="", is_concept=True), ids).enough
+    # target (#60): 출제 조각이 든 묶음 하나만, 없으면 관련 있을 때 그 조각 하나로, 관련도 없으면 부족
+    two = dict(chunks=[ChunkJudge(id=ids[1], relevant=True)], enough=True, missing="", new_query="", is_concept=True)
+    assert tidy(Judgment(bundles=[[ids[0]], [ids[1], ids[2]]], **two), ids, ids[2]).bundles == [[ids[1], ids[2]]]
+    assert tidy(Judgment(bundles=[[ids[0]]], **two), ids, ids[1]).bundles == [[ids[1]]]
+    assert not tidy(Judgment(bundles=[[ids[0]]], **two), ids, ids[2]).enough
     print("OK")

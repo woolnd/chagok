@@ -32,7 +32,7 @@ from chagok.generate import EXAMPLES
 from chagok.grade import grade, load_labeled, pick_shots
 from chagok.wiki import key_points
 from chagok.ops import PRICES, record_run
-from chagok.search import first_hit_rank
+from chagok.search import first_hit_rank, is_hit
 from chagok.store import ROOT
 
 REPORT = ROOT / "reports" / "experiments.md"
@@ -105,7 +105,7 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | No
         concept = c["concept"]
         meter.calls.clear()
         start = time.time()
-        for thread, out in graph_mod.ask(graph, concept, f"{cfg['name']}#{concept}", {"experiment": cfg["name"]}):
+        for thread, out in graph_mod.ask(graph, concept, f"{cfg['name']}#{concept}", {"experiment": cfg["name"]}, c.get("target", "")):
             result = "대기" if "__interrupt__" in out else out["result"]
             record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
             results.append({
@@ -271,7 +271,10 @@ if __name__ == "__main__":
     db.setup(conn)
     meter = Meter(anthropic.Anthropic())
     graph = graph_mod.build_graph(find, load_examples(EXAMPLES), meter, conn, test=True,
-                                  candidates=lambda c: chagok.wiki.source_chunks(c, chunks))  # 위키를 끄면 [] → 검색만
+                                  candidates=lambda t: graph_mod.near_chunks(chunks, t))
+    # 출제 조각 (#60) = 평가셋 정답 조각 중 노트 순서로 첫 조각. 이름표 = 평가셋 개념
+    for c in concepts:
+        c["target"] = next(ch["id"] for ch in chunks if is_hit(ch["id"], c["answers"].split(";")))
     results = run(cfg, concepts, graph, conn, meter, questions)
 
     # 5. 채점 (채점 비용은 문제 만드는 비용이 아니라서 따로 client)
