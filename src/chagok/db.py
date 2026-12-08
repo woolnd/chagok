@@ -62,6 +62,10 @@ def setup(conn: psycopg.Connection) -> None:
             cost DOUBLE PRECISION, seconds DOUBLE PRECISION, created TEXT
         )
     """)
+    # TODO(#58): runs에 캐시 칸 두 개 (cache_write_tokens, cache_read_tokens INTEGER)
+    #   - CREATE TABLE IF NOT EXISTS는 표가 이미 있으면 아무것도 안 함 → 진짜 DB·시험용 브랜치 runs에는 칸이 안 생김
+    #   - ALTER TABLE runs ADD COLUMN IF NOT EXISTS ... 를 따로 (지난 줄은 NULL → summary에서 0으로)
+    #   - 위 docstring runs 칸 목록에도 추가
 
 
 def checkpointer(test: bool = False) -> PostgresSaver:
