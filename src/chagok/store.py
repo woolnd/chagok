@@ -60,6 +60,19 @@ def load_chunks(raw: Path = RAW) -> list[dict]:
     return chunks
 
 
+def same_chunk(chunk_id: str, ids: list[str]) -> bool:
+    """조각이 ids 중 하나와 같은 조각인지. 같거나, 둘 중 하나가 다른 쪽 아래 소제목이면 같다고 본다 (## ↔ ###).
+
+    ids: 비교할 조각 id (평가셋 정답, 위키 출처, 지난 문제 출처 등)
+    """
+    return any(
+        i == chunk_id
+        or i.startswith(chunk_id + " > ")
+        or chunk_id.startswith(i + " > ")
+        for i in ids
+    )
+
+
 def tokenize(kiwi: Kiwi, text: str) -> list[str]:
     """BM25에 쓸 단어 목록. 예: "기울기 소실 문제" → ["기울기", "소실", "문제"]"""
     return [t.form for t in kiwi.tokenize(text) if t.tag in KEEP_TAGS]
@@ -90,7 +103,7 @@ if __name__ == "__main__":
 
     from transformers import AutoTokenizer
 
-    from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, is_hit, load_store
+    from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, load_store
 
     chunks = ingest()
     saved, tokens, index = load_store()
@@ -108,7 +121,7 @@ if __name__ == "__main__":
     # 평가셋 정답마다 맞는 조각이 있는지
     with open(ROOT / "eval" / "concepts.csv", encoding="utf-8") as f:
         answers = [a for row in csv.DictReader(f) for a in row["answers"].split(";")]
-    missing = [a for a in answers if not any(is_hit(c["id"], [a]) for c in chunks)]
+    missing = [a for a in answers if not any(same_chunk(c["id"], [a]) for c in chunks)]
     assert not missing, missing
 
     # FAISS: 조각마다 자기 벡터로 찾으면 1등이 자기 자신
