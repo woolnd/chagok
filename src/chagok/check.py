@@ -1,25 +1,18 @@
 """근거 루프: 만든 문제를 검사 AI가 근거·명확함으로 판정하고, 탈락이면 다시 만든다.
 
 흐름
-    Question (generate가 만든 문제) + 조각 3개
-      │ check            검사 AI → 문장마다 근거 있나 + 명확한가 → Verdict
-      │ Verdict.passed   근거·명확함 둘 다 통과인가
-      │ feedback         탈락 이유를 글로 → 다시 만들 때 generate에 넘김
-      ▼
+    문제 + 조각 묶음 → check (문장마다 근거 있나 + 명확한가) → Verdict.passed → 탈락이면 feedback을 generate에 넘겨 다시
     다시 만들기 루프는 graph의 generate·check 노드 (최대 MAX_RETRIES번, 계속 실패하면 버림)
 
 규칙 (기획서 처음 값)
     - 기준 2개만, 통과/탈락: 근거(모범 답안 문장마다 노트에 있나), 명확함(무엇을 답할지 분명한가)
-    - 하나라도 탈락이면 이유를 알려주고 다시 만든다. 최대 2번, 계속 실패하면 버린다
-    - 검사 AI는 생성 AI와 다른 지시문을 쓴다
-    - 난이도·채점 포인트는 검사하지 않는다
-    - 검사 AI는 Claude로 시작. Claude vs Jev는 3단계에서 내 판단과 더 맞는 쪽으로 정한다
+    - 검사 AI는 생성 AI와 다른 지시문. 난이도·채점 포인트는 검사하지 않는다
 """
 
-import anthropic  # Claude API
-from pydantic import BaseModel  # 출력 형식 (판정)
+import anthropic
+from pydantic import BaseModel
 
-from chagok.generate import MAX_TOKENS, Question, format_chunks
+from chagok.generate import Question, ask_claude, format_chunks
 
 CHECK_MODEL = "claude-haiku-5-5"
 MAX_RETRIES = 2  # 처음 1번 + 다시 만들기 2번 = 최대 3번 생성
@@ -65,48 +58,15 @@ class Verdict(BaseModel):
         return self.clear and self.grounded
 
 
-def check(
-    question: Question, chunks: list[dict], client: anthropic.Anthropic
-) -> Verdict:
-    """문제 + 조각 → 검사 AI → Verdict.
-
-    - system=CHECK_SYSTEM, user 메시지 = 노트 조각(format_chunks) + 질문 + 모범 답안
-    - 채점 포인트는 넣지 않는다 (검사 대상이 아님)
-    - client.messages.parse(..., output_format=Verdict), generate와 같은 stop_reason 확인
-    """
-    user = (
-        f"[노트 조각]\n{format_chunks(chunks)}\n\n"
-        f"[질문]\n{question.question}\n\n"
-        f"[모범 답안]\n{question.answer}"
-    )
-
-    response = client.messages.parse(
-        model=CHECK_MODEL,
-        max_tokens=MAX_TOKENS,
-        system=CHECK_SYSTEM,
-        messages=[{"role": "user", "content": user}],
-        output_format=Verdict,
-    )
-    if response.stop_reason in ("refusal", "max_tokens"):
-        raise RuntimeError(f"검사 실패 ({response.stop_reason}): {question.question}")
-
-    return response.parsed_output
+def check(question: Question, chunks: list[dict], client: anthropic.Anthropic) -> Verdict:
+    """문제 + 조각 → 검사 AI → Verdict. 채점 포인트는 넣지 않는다 (검사 대상이 아님)."""
+    user = f"[노트 조각]\n{format_chunks(chunks)}\n\n[질문]\n{question.question}\n\n[모범 답안]\n{question.answer}"
+    return ask_claude(client, CHECK_MODEL, CHECK_SYSTEM, user, Verdict, f"검사: {question.question}")
 
 
 def feedback(verdict: Verdict) -> str:
-    """탈락 이유를 생성 AI에게 줄 글로 만든다.
-
-    예:
-        근거 없음: "1969년 민스키와 페퍼트가 지적해 ..." → 노트에 없는 내용
-        명확함 탈락: 설명할 범위가 정해지지 않음
-    """
-    lines = []
-
-    for s in verdict.sentences:
-        if s.grounded:
-            continue
-        lines.append(f'근거 없음: "{s.sentence}" -> 노트에 없는 내용')
-
+    """탈락 이유 → 다시 만들 때 생성 AI에게 줄 글. 예: 근거 없음: "1969년 …" -> 노트에 없는 내용"""
+    lines = [f'근거 없음: "{s.sentence}" -> 노트에 없는 내용' for s in verdict.sentences if not s.grounded]
     if not verdict.clear:
         lines.append(f"명확함 탈락: {verdict.clear_reason}")
     return "\n".join(lines)
@@ -117,7 +77,8 @@ if __name__ == "__main__":
     # 실행: uv run --env-file .env python -m chagok.check
     from chagok.generate import EXAMPLES
     from chagok.grade import load_labeled
-    from chagok.search import is_hit, load_store
+    from chagok.search import load_store
+    from chagok.store import same_chunk
 
     # 판정·feedback은 API 없이 먼저 확인
     ok = SentenceCheck(sentence="가", grounded=True, quote="가")
@@ -136,7 +97,7 @@ if __name__ == "__main__":
     misses = []
     for it in items:
         rid = it["id"]
-        found = [ch for ch in chunks if is_hit(ch["id"], it["sources"])]
+        found = [ch for ch in chunks if same_chunk(ch["id"], it["sources"])]
         assert found, (rid, it["sources"])
 
         q = Question(question=it["question"], answer=it["answer"], points=[])
