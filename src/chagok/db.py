@@ -12,7 +12,7 @@
     - 주말 문제 만들기·검토(맥)와 평일 메일(GitHub Actions)이 같은 DB를 본다
     - 시험·실험은 test=True → 시험용 브랜치. 진짜 DB를 건드리지 않는다
     - reset은 시험용 브랜치에서만 (연결을 직접 test로 열어서 진짜 DB는 비울 수 없음)
-    - 앱 연결과 LangGraph 연결은 따로 연다 (같이 쓰면 commit이 섞임, SQLite 때와 같은 이유)
+    - 앱 연결과 LangGraph 연결은 따로 연다 (같이 쓰면 commit이 섞임)
     - prepare_threshold=None: Neon pooled 접속(pgbouncer)에서 미리 준비한 SQL이 꼬이지 않게
 """
 
@@ -30,15 +30,13 @@ def url(test: bool = False) -> str:
 
 def connect(test: bool = False) -> psycopg.Connection:
     """앱 연결: 문제(questions)·운영 기록(runs)을 읽고 쓸 때. autocommit=True(각 SQL이 바로 저장), prepare_threshold=None.
-
-    - 지금 코드의 conn.execute(...).fetchone()/fetchall(), conn.commit()은 그대로 쓸 수 있다
-    - 바뀌는 것: 값 자리 ? → %s, 새 번호는 cur.lastrowid 대신 RETURNING id
+    값 자리는 %s, 새 번호는 RETURNING id
     """
     return psycopg.connect(url(test), autocommit=True, prepare_threshold=None)
 
 
 def setup(conn: psycopg.Connection) -> None:
-    """표가 없으면 만든다 (graph.open_db·ops.open_runs에 있던 것을 Postgres 문법으로).
+    """표가 없으면 만든다.
 
     questions: id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, thread, concept, question, answer,
                points, status, reason, created, reviewed, sent, sources (TEXT)

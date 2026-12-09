@@ -1,0 +1,13 @@
+{
+  "name": "exp-020",
+  "changed": "검사 단계에도 수식 코드 검사 (grade.FORMULA): 수식 기호가 있으면 AI 없이 탈락 → 말로 바꿔 다시 만듦. 나머지는 exp-019와 같음",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4
+}

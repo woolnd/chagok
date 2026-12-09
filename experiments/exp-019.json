@@ -1,0 +1,13 @@
+{
+  "name": "exp-019",
+  "changed": "지시문 통일: 공통 반려 기준 한 곳(generate.CRITERIA, 생성·검사·채점·평가셋 안내문), Anthropic XML 태그(system·user), 검사 '명확함'→'분명함'. 나머지는 exp-018과 같음",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4
+}
