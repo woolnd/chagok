@@ -11,13 +11,15 @@
 
 import anthropic
 from pydantic import BaseModel
+from pydantic.json_schema import SkipJsonSchema
 
 from chagok.generate import READER, Question, ask_claude, criteria, format_chunks, tag
+from chagok.grade import FORMULA
 
 CHECK_MODEL = "claude-haiku-5-5"
 MAX_RETRIES = 2  # 처음 1번 + 다시 만들기 2번 = 최대 3번 생성
 
-# 검사 지시문: 근거·명확함 두 기준만 (기획서). 생성 지시문(SYSTEM)과 따로 둔다 (#54)
+# 검사 지시문: 근거·분명함 두 기준만 (기획서). 생성 지시문(SYSTEM)과 따로 둔다 (#54)
 CHECK_SYSTEM = f"""<role>
 너는 복습 문제를 검사하는 검사자다. 문제는 고치지 않고, 두 기준으로만 통과와 탈락을 판정한다.
 </role>
@@ -50,8 +52,9 @@ class Verdict(BaseModel):
     """검사 결과. 근거는 문장마다 판정하고, 하나라도 근거 없음이면 근거 탈락."""
 
     sentences: list[SentenceCheck]
-    clear: bool  # 명확함 통과인가
+    clear: bool  # 분명함 통과인가
     clear_reason: str  # 분명함 탈락 이유 (통과면 빈 문자열)
+    formula: SkipJsonSchema[bool] = False  # 코드가 채움 (AI 출력 칸 아님): 질문·답안에 수식 기호 (grade.FORMULA)
 
     @property
     def grounded(self) -> bool:
@@ -60,12 +63,17 @@ class Verdict(BaseModel):
 
     @property
     def passed(self) -> bool:
-        """근거·명확함 둘 다 통과."""
-        return self.clear and self.grounded
+        """근거·분명함 둘 다 통과, 수식 없음."""
+        return self.clear and self.grounded and not self.formula
 
 
 def check(question: Question, chunks: list[dict], client: anthropic.Anthropic) -> Verdict:
-    """문제 + 조각 → 검사 AI → Verdict. 채점 포인트는 넣지 않는다 (검사 대상이 아님)."""
+    """문제 + 조각 → 검사 AI → Verdict. 채점 포인트는 넣지 않는다 (검사 대상이 아님).
+
+    수식 기호가 있으면 AI 없이 탈락 → 말로 바꿔 다시 만든다 (채점·내 검토에서 늘 반려라서. 예: 임계값(θ))
+    """
+    if FORMULA.search(question.question) or FORMULA.search(question.answer):
+        return Verdict(sentences=[], clear=True, clear_reason="", formula=True)
     user = "\n\n".join([tag("note_chunks", format_chunks(chunks)), tag("question", question.question), tag("answer", question.answer)])
     return ask_claude(client, CHECK_MODEL, CHECK_SYSTEM, user, Verdict, f"검사: {question.question}")
 
@@ -75,6 +83,8 @@ def feedback(verdict: Verdict) -> str:
     lines = [f'근거 없음: "{s.sentence}" -> 노트에 없는 내용' for s in verdict.sentences if not s.grounded]
     if not verdict.clear:
         lines.append(f"분명함 탈락: {verdict.clear_reason}")
+    if verdict.formula:
+        lines.append("난이도 탈락: 수식·기호(θ 같은 그리스 문자 포함)가 있음 -> 말로 바꿔 쓴다")
     return "\n".join(lines)
 
 
