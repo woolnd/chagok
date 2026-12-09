@@ -17,40 +17,35 @@ from typing import Literal
 import anthropic
 from pydantic import BaseModel
 
-from chagok.generate import ask_claude, format_chunks
+from chagok.generate import READER, ask_claude, criteria, format_chunks, tag
 
 GRADE_MODEL = "claude-haiku-5-5"
 
 # 내 반려 사유 = 판정 기준 이름 (평가셋 사유 칸 "난이도 — 수식 요구", 주말 검토 반려 메뉴)
 REASONS = ["분명함", "개념", "난이도", "근거", "맞춤", "중복", "기타"]
 
-# 판정 기준 (#48 확정, #54 다시 판정한 평가셋 55개에 맞춤). 평가셋 안내문(eval/review_examples.md 맨 위)과 같은 글
-CRITERIA = """질문
-- 분명함: 한 번 읽고 무엇을 답할지 바로 떠오르는 질문 (반려: 돌려 말함, "~와 비교하여"·"~를 중심으로" 같은 조건이 겹침, 다른 것과 헷갈리는 이름)
-- 개념: [개념]의 기본(무엇이고 어떻게 동작하는지)을 묻는 질문, [이 개념의 핵심 포인트] 중 하나 이상 (반려: 다른 개념, 핵심 포인트 밖의 세부, 쓰이는 분야만, 질문이 답을 먼저 말함)
-- 난이도: 기본만, 말로 1분 안에 (반려: 세부 사실·숫자, 어려운 세부 동작, 설명에 필요 없는 다른 개념 엮기)
-- 중복: 같은 조각으로 만든 지난 질문과 같은 내용이면 반려 (개념 이름이 달라도)
-답안
-- 근거: 노트와 같은 내용만 (반려: 노트에 없거나 노트와 다른 내용)
-- 맞춤: 묻는 것의 핵심을 먼저, 빠짐없이 (반려: 핵심이 빠지거나 뒤에 묻힘)
-질문과 답안 모두
-- 노트를 봐야 아는 표현("모델 2", "뒤의")이 있으면 분명함으로 반려"""
+GRADE_SYSTEM = f"""<role>
+너는 복습 문제를 대신 검토하는 채점자다. 그 사람이 고치지 않고 바로 승인할 문제인지 판정한다.
+</role>
 
-GRADE_SYSTEM = f"""너는 복습 문제를 대신 검토하는 채점자다.
-문제를 받는 사람은 출근길에 메일로 받아, 노트 없이 머릿속으로 1분 안에 답한다.
-그 사람이 고치지 않고 바로 승인할 문제인지 판정한다.
-아래 기준을 하나씩 확인하고, 하나라도 걸리면 반려, 아니면 승인한다.
+<context>
+{READER}
+</context>
 
-{CRITERIA}
+<criteria>
+아래 기준 중 하나라도 반려에 해당하면 반려, 아니면 승인한다.
+{criteria()}
+</criteria>
 
-[이 사람의 판정 예시]와 같은 기준으로 판정한다. 예시의 문제와 비슷한지가 아니라, 같은 기준을 적용했는지를 따른다.
+<output>
+1. 이유: 반려할 기준이 있으면 어떤 기준인지와 질문이나 답안의 어느 부분인지 한두 문장으로 쓴다. 없으면 "반려할 기준 없음"이라고 쓴다.
+2. 판정: 승인 또는 반려를 쓴다.
+3. 확신도: 0~1로 쓴다. 기준에 분명히 해당하거나 분명히 해당하지 않으면 0.8 이상, 해석이 갈리면 0.6 이하다.
+</output>
 
-출력 순서
-1. 이유: 걸린 기준이 있으면 어떤 기준인지와 질문이나 답안의 어느 부분인지 한두 문장으로 쓴다. 걸린 기준이 없으면 "걸린 기준 없음"이라고 쓴다
-2. 판정: 승인 또는 반려
-3. 확신도: 0~1
-   - 기준에 분명히 걸리거나 분명히 걸리지 않으면 0.8 이상
-   - 그 밖에 기준에 걸리는지 해석이 갈리면 0.6 이하"""
+<notes>
+<examples>와 같은 기준으로 판정한다. 예시의 문제와 비슷한지가 아니라, 같은 기준을 적용했는지를 따른다.
+</notes>"""
 
 # 판정 예시 (eval/review_examples.md id): 승인 셋 + 분명함·개념·난이도·근거·맞춤 반려 (중복은 평가셋에서 지난 질문을 못 봐서 뺌)
 # 반려 전부(25개)를 넣으면 0.73으로 오히려 낮음. 빼면 0.82 → 0.71이라 켜 둠 (#54)
@@ -123,22 +118,22 @@ def grade(
     shots = [it for it in labeled if it["id"] in SHOT_IDS and it["concept"] != item["concept"]]
     system = GRADE_SYSTEM
     if USE_SHOTS and shots:
-        shown = "\n\n".join(
-            f"개념: {s['concept']}\n질문: {s['question']}\n모범 답안: {s['answer']}\n"
-            f"이유: {'걸린 기준 없음' if s['label'] == '승인' else s['note']}\n"
-            f"판정: {'승인' if s['label'] == '승인' else '반려'}"
+        shown = "\n".join(
+            f"<example>\n개념: {s['concept']}\n질문: {s['question']}\n모범 답안: {s['answer']}\n"
+            f"이유: {'반려할 기준 없음' if s['label'] == '승인' else s['note']}\n"
+            f"판정: {'승인' if s['label'] == '승인' else '반려'}\n</example>"
             for s in shots
         )
-        system = [{"type": "text", "text": f"{GRADE_SYSTEM}\n\n[이 사람의 판정 예시]\n{shown}", "cache_control": {"type": "ephemeral"}}]
+        system = [{"type": "text", "text": f"{GRADE_SYSTEM}\n\n{tag('examples', shown)}", "cache_control": {"type": "ephemeral"}}]
     user = ""
     if points:
-        user += "[이 개념의 핵심 포인트]\n" + "\n".join(f"- {p}" for p in points) + "\n\n"
-    user += (
-        f"[노트 조각]\n{format_chunks(chunks)}\n\n"
-        f"[같은 조각으로 만든 지난 질문]\n{chr(10).join(f'- {q}' for q in previous) or '없음'}\n\n"
-        f"[문제]\n개념: {item['concept']}\n질문: {item['question']}\n모범 답안: {item['answer']}\n"
-        f"채점 포인트: {' / '.join(item['points'])}"
-    )
+        user += tag("key_points", "\n".join(f"- {p}" for p in points)) + "\n\n"
+    user += "\n\n".join([
+        tag("note_chunks", format_chunks(chunks)),
+        tag("previous_questions", "\n".join(f"- {q}" for q in previous) or "없음"),
+        tag("problem", f"개념: {item['concept']}\n질문: {item['question']}\n모범 답안: {item['answer']}\n"
+                       f"채점 포인트: {' / '.join(item['points'])}"),
+    ])
     return ask_claude(client, GRADE_MODEL, system, user, Grade, f"{item['concept']}: 채점")
 
 

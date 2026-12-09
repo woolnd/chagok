@@ -20,7 +20,7 @@ from pathlib import Path
 import anthropic
 from pydantic import BaseModel
 
-from chagok.generate import ask_claude, format_chunks
+from chagok.generate import ask_claude, format_chunks, tag
 from chagok.store import ROOT, same_chunk
 
 WIKI_ON = True  # False면 위키 없이 "검색만"
@@ -31,38 +31,57 @@ SKIP = "x"  # 목차 날짜 칸: 개념 아님으로 빠진 개념
 
 # 1. 만들기 ──────────────────────────────────────────────
 
-EXTRACT_SYSTEM = """너는 학습 노트에서 복습할 개념을 뽑는 정리자다.
-노트 조각들을 읽고, 복습 문제 하나를 낼 수 있는 개념을 뽑는다.
+EXTRACT_SYSTEM = """<role>
+너는 학습 노트에서 복습할 개념을 뽑는 정리자다. 노트 조각을 읽고, 복습 문제 하나를 낼 수 있는 개념을 뽑는다.
+</role>
 
-- 노트에서 따로 설명하고 있어서 서술형 문제 하나를 낼 수 있는 개념만 뽑는다. 다른 개념을 설명하다 잠깐 나오는 용어는 뽑지 않는다.
-- 개념 이름은 노트에 쓰인 용어를 그대로 쓴다. 바꿔 부르거나 번역하지 않는다.
-- "등장 배경", "두 단계 계산"처럼 개념이 아닌 소제목은 뽑지 않는다.
-- 노트에서 용어 뒤 괄호에 붙인 영어 표기는 이름에 넣지 않는다. 예: "과대적합(overfitting)" → "과대적합"
-- [이미 있는 개념]에 같은 개념이 있으면 그 이름을 글자 하나 바꾸지 않고 그대로 쓴다. 띄어쓰기만 다른 이름도 같은 개념이다.
-- 같은 이름이 다른 뜻으로 쓰이면 띄어 쓴 괄호로 구분한다. 예: "패딩 (CNN)", "패딩 (자연어 처리)"
-- 출처는 그 개념을 설명하는 조각의 "출처:" 값을 그대로 쓴다. 여러 개일 수 있다."""
+<context>
+뽑은 개념은 위키 페이지가 되고, 문제를 낼 때 조각의 이름표로 쓰인다.
+</context>
+
+<criteria>
+- 뽑을 개념: 노트에서 따로 설명하고 있어서 서술형 문제 하나를 낼 수 있는 개념만 뽑는다. 다른 개념을 설명하다 잠깐 나오는 용어나 "등장 배경", "두 단계 계산" 같은 소제목은 뽑지 않는다.
+- 이름: 노트에 쓰인 용어를 그대로 쓴다. 바꿔 부르거나 번역하지 않는다. 용어 뒤 괄호의 영어 표기는 넣지 않는다. 예: "과대적합(overfitting)" → "과대적합"
+- 이미 있는 개념: <known_concepts>에 같은 개념이 있으면 그 이름을 글자 하나 바꾸지 않고 쓴다. 띄어쓰기만 다른 이름도 같은 개념이다.
+- 같은 이름 다른 뜻: 띄어 쓴 괄호로 구분한다. 예: "패딩 (CNN)", "패딩 (자연어 처리)"
+</criteria>
+
+<output>
+1. 이름: 개념 이름을 쓴다.
+2. 출처: 그 개념을 설명하는 조각의 "출처:" 값을 그대로 쓴다. 여러 개일 수 있다.
+</output>"""
 
 # 합치기만 한다 (개념이 아닌 용어는 문제 만들 때 걸러짐)
-TIDY_SYSTEM = """너는 학습 노트에서 뽑은 개념 목록을 정리하는 정리자다.
-목록 전체를 한 번에 보고, 다른 개념과 하나로 합쳐야 할 개념만 골라 into에 합칠 개념 이름을 목록에서 그대로 쓴다.
-그대로 둘 개념은 쓰지 않는다. 개념을 빼지 않는다.
+TIDY_SYSTEM = """<role>
+너는 학습 노트에서 뽑은 개념 목록을 정리하는 정리자다. 목록 전체를 한 번에 보고, 다른 개념과 하나로 합쳐야 할 개념만 고른다.
+</role>
 
-합치는 경우
-- 같은 개념인데 표기만 다른 경우: 한글/영어, 약어, 띄어쓰기, 붙임표. 예: "skip 연결" → "스킵 연결", "bag-of-words" → "BoW"
-- 노트에서 따로 설명하지 않고 다른 개념의 일부로만 나오는 경우. 예: "자연어" → "자연어 처리"
+<criteria>
+- 합친다: 같은 개념인데 표기만 다른 경우다 (한글/영어, 약어, 띄어쓰기, 붙임표). 예: "skip 연결" → "스킵 연결", "bag-of-words" → "BoW"
+- 합친다: 노트에서 따로 설명하지 않고 다른 개념의 일부로만 나오는 경우다. 예: "자연어" → "자연어 처리"
+- 합치지 않는다: 관련만 있는 다른 개념이다. 예: LSTM과 RNN, CBOW 모델과 skip-gram 모델, L1 정규화와 L2 정규화
+- 합치지 않는다: 노트에서 따로 설명하는 개념은 다른 개념의 일부여도 그대로 둔다. 예: Truncated SVD와 특잇값분해
+- <known_concepts>는 바꾸지 않는다. 새 개념을 그쪽으로 합치는 것은 된다.
+</criteria>
 
-합치지 않는 경우
-- 관련만 있는 다른 개념. 예: LSTM과 RNN, CBOW 모델과 skip-gram 모델, L1 정규화와 L2 정규화
-- 노트에서 따로 설명하는 개념은 다른 개념의 일부여도 합치지 않는다. 예: Truncated SVD와 특잇값분해
+<output>
+1. 합칠 개념만 쓰고, into에 합칠 대상 이름을 목록에서 그대로 쓴다.
+2. 그대로 둘 개념은 쓰지 않는다. 개념을 빼지 않는다.
+</output>"""
 
-[이미 있는 개념]은 바꾸지 않는다. 새 개념을 그쪽으로 합치는 것은 된다."""
+PAGE_SYSTEM = """<role>
+너는 학습 노트로 개념 페이지를 쓰는 정리자다. <note_chunks>에 있는 내용만 근거로 <concept>의 개념 페이지를 쓴다. 노트에 없는 내용은 넣지 않는다.
+</role>
 
-PAGE_SYSTEM = """너는 학습 노트로 개념 페이지를 쓰는 정리자다.
-주어진 노트 조각만 근거로 쓴다. 노트에 없는 내용은 넣지 않는다.
+<context>
+핵심 포인트는 채점 AI가 "이 문제에서 꼭 물어야 할 것"으로 쓴다.
+</context>
 
-- 정의: 한두 문장. 노트의 표현을 최대한 그대로 쓴다.
-- 핵심 포인트: 이 개념으로 문제를 낸다면 꼭 물어야 할 것. 3개 안팎.
-- 관련 개념: 주어진 개념 목록 안에서만 고른다. 없으면 비운다."""
+<output>
+1. 정의: 한두 문장으로 쓴다. 노트의 표현을 최대한 그대로 쓴다.
+2. 핵심 포인트: 이 개념으로 문제를 낸다면 꼭 물어야 할 것을 3개 안팎으로 쓴다.
+3. 관련 개념: <related_candidates> 안에서만 고른다. 없으면 비운다.
+</output>"""
 
 
 class Concept(BaseModel):
@@ -111,7 +130,7 @@ def tidy_concepts(
                 heads.append(ch["id"].split(" > ", 1)[1])
                 heads += re.findall(r"^### (.+)", ch["text"], re.M)
         lines.append(f"- {name} | 출처 소제목: {', '.join(heads)}")
-    user = f"[이미 있는 개념]\n{', '.join(existing) or '없음'}\n\n[새 개념]\n" + "\n".join(lines)
+    user = tag("known_concepts", ", ".join(existing) or "없음") + "\n\n" + tag("new_concepts", "\n".join(lines))
     changes = ask_claude(client, WIKI_MODEL, TIDY_SYSTEM, user, Tidy    , "개념 정리").changes
 
     targets = set(merged) | set(existing)
@@ -164,7 +183,7 @@ def build(notes: list[str], chunks: list[dict], client: anthropic.Anthropic) -> 
         note_chunks = [c for c in chunks if c["file"] == note]
         assert note_chunks, f"{note}: 조각이 없음 (적재를 먼저 돌렸는지)"
         known = ", ".join(list(index) + list(merged)) or "없음"
-        user = f"[이미 있는 개념]\n{known}\n\n[노트 조각]\n{format_chunks(note_chunks)}"
+        user = tag("known_concepts", known) + "\n\n" + tag("note_chunks", format_chunks(note_chunks))
         ids = {c["id"] for c in note_chunks}
         concepts = []
         for c in ask_claude(client, WIKI_MODEL, EXTRACT_SYSTEM, user, ConceptList, f"{note}: 개념 뽑기").concepts:
@@ -189,7 +208,7 @@ def build(notes: list[str], chunks: list[dict], client: anthropic.Anthropic) -> 
     pages, skipped = {}, []
     for c in merged.values():
         found = [ch for ch in chunks if ch["id"] in c.sources]
-        user = f"[개념]\n{c.name}\n\n[관련 개념 후보]\n{', '.join(names)}\n\n[노트 조각]\n{format_chunks(found)}"
+        user = "\n\n".join([tag("concept", c.name), tag("related_candidates", ", ".join(names)), tag("note_chunks", format_chunks(found))])
         page = ask_claude(client, WIKI_MODEL, PAGE_SYSTEM, user, Page, f"{c.name}: 페이지 쓰기")
         page.related = [r for r in page.related if r in names and r != c.name]
         if not page.points:
@@ -228,7 +247,13 @@ def save_graph(path: Path = ROOT / "docs" / "graph.json") -> None:
 # 2. 출처 채우기 ─────────────────────────────────────────
 
 # #48 시뮬레이션으로 정함: 이보다 넓으면 어텐션에 뉴럴 튜링 머신·GPT 절까지 붙음
-FILL_SYSTEM = """[개념]에 대한 조각의 id("출처:" 줄 그대로)만 고른다. 다른 개념을 설명하다 지나가며 나오면 고르지 않는다."""
+FILL_SYSTEM = """<role>
+너는 개념을 설명하는 노트 조각을 고르는 정리자다. <note_chunks> 중 <concept>을 설명하는 조각의 id만 고른다. 다른 개념을 설명하다 지나가며 나오는 조각은 고르지 않는다.
+</role>
+
+<output>
+1. id: "출처:" 줄을 그대로 쓴다.
+</output>"""
 
 
 class Picked(BaseModel):
@@ -241,7 +266,7 @@ def fill_sources(name: str, found: list[dict], client: anthropic.Anthropic) -> l
     (만들 때는 노트 하나씩 뽑아서, 나중 노트가 설명한 개념이 출처에서 빠짐. 예: RAG)
     AI가 id를 줄여 쓰면 마지막 소제목이 같은 조각으로 맞추고, 이미 있는 출처(## 절이면 그 아래 ###도)와 겹치면 뺀다
     """
-    user = f"[개념]\n{name}\n\n[노트 조각]\n{format_chunks(found)}"
+    user = tag("concept", name) + "\n\n" + tag("note_chunks", format_chunks(found))
     picked_ids = ask_claude(client, WIKI_MODEL, FILL_SYSTEM, user, Picked, f"{name}: 출처 채우기").ids
     ids = [c["id"] for c in found]
     tail = {i.split(" > ")[-1]: i for i in ids}

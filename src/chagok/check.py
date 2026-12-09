@@ -12,24 +12,30 @@
 import anthropic
 from pydantic import BaseModel
 
-from chagok.generate import Question, ask_claude, format_chunks
+from chagok.generate import READER, Question, ask_claude, criteria, format_chunks, tag
 
 CHECK_MODEL = "claude-haiku-5-5"
 MAX_RETRIES = 2  # 처음 1번 + 다시 만들기 2번 = 최대 3번 생성
 
 # 검사 지시문: 근거·명확함 두 기준만 (기획서). 생성 지시문(SYSTEM)과 따로 둔다 (#54)
-CHECK_SYSTEM = """너는 복습 문제를 검사하는 검사자다. 문제를 고치지 말고, 아래 두 기준으로만 판정한다.
-문제를 받는 사람은 출근길에 메일로 받아, 노트 없이 머릿속으로 1분 안에 답한다.
+CHECK_SYSTEM = f"""<role>
+너는 복습 문제를 검사하는 검사자다. 문제는 고치지 않고, 두 기준으로만 통과와 탈락을 판정한다.
+</role>
 
-1. 근거: 모범 답안의 모든 문장이 노트 조각에 있는 내용인가
-   - 문장마다 근거가 된 노트 원문을 먼저 그대로 인용하고(찾을 수 없으면 "없음"), 그다음 판정한다
-   - 노트 내용을 다른 말로 바꾸거나 여러 문장을 합친 것은 통과
-   - 노트에 없는 내용이 한 문장이라도 있으면 탈락
-     (노트와 다른 사실, 노트에 없는 단정 표현(항상, 반드시), 노트에 없는 새 결론도 포함)
-2. 명확함: 노트 없이 질문을 한 번 읽고 무엇을 답할지 바로 떠오르는가
-   - 돌려 말함, "~와 비교하여"·"~를 중심으로" 같은 조건이 겹침, 다른 것과 헷갈리는 이름이 있으면 탈락
-   - 노트를 봐야 아는 표현("모델 2", "위 그림", "뒤의")이 있거나, 답이 여러 방향으로 갈 수 있으면 탈락
-   - 탈락이면 무엇이 애매한지 한 줄로 쓴다"""
+<context>
+{READER}
+탈락한 문제는 네가 쓴 이유를 받아 다시 만들어진다.
+</context>
+
+<criteria>
+아래 두 기준 중 하나라도 반려에 해당하면 탈락이다.
+{criteria("근거", "분명함")}
+</criteria>
+
+<output>
+1. 문장마다 근거가 된 노트 원문을 먼저 그대로 인용하고(찾을 수 없으면 "없음"), 그다음 판정한다.
+2. 분명함이 탈락이면 무엇이 애매한지 한 줄로 쓴다.
+</output>"""
 
 
 class SentenceCheck(BaseModel):
@@ -45,7 +51,7 @@ class Verdict(BaseModel):
 
     sentences: list[SentenceCheck]
     clear: bool  # 명확함 통과인가
-    clear_reason: str  # 명확함 탈락 이유 (통과면 빈 문자열)
+    clear_reason: str  # 분명함 탈락 이유 (통과면 빈 문자열)
 
     @property
     def grounded(self) -> bool:
@@ -60,7 +66,7 @@ class Verdict(BaseModel):
 
 def check(question: Question, chunks: list[dict], client: anthropic.Anthropic) -> Verdict:
     """문제 + 조각 → 검사 AI → Verdict. 채점 포인트는 넣지 않는다 (검사 대상이 아님)."""
-    user = f"[노트 조각]\n{format_chunks(chunks)}\n\n[질문]\n{question.question}\n\n[모범 답안]\n{question.answer}"
+    user = "\n\n".join([tag("note_chunks", format_chunks(chunks)), tag("question", question.question), tag("answer", question.answer)])
     return ask_claude(client, CHECK_MODEL, CHECK_SYSTEM, user, Verdict, f"검사: {question.question}")
 
 
@@ -68,7 +74,7 @@ def feedback(verdict: Verdict) -> str:
     """탈락 이유 → 다시 만들 때 생성 AI에게 줄 글. 예: 근거 없음: "1969년 …" -> 노트에 없는 내용"""
     lines = [f'근거 없음: "{s.sentence}" -> 노트에 없는 내용' for s in verdict.sentences if not s.grounded]
     if not verdict.clear:
-        lines.append(f"명확함 탈락: {verdict.clear_reason}")
+        lines.append(f"분명함 탈락: {verdict.clear_reason}")
     return "\n".join(lines)
 
 
