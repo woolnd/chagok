@@ -1,0 +1,13 @@
+{
+  "name": "exp-021",
+  "changed": "Claude 기준선 (#66, 감싸기 전 main 2550f61 그대로: 노트·지시문·평가셋 = 이 커밋). 설정은 exp-020과 같음",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4
+}
