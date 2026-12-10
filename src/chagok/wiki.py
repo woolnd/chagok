@@ -1,6 +1,7 @@
 """LLM Wiki: 노트로 개념 페이지(wiki/*.md)와 목차(wiki/index.md)를 만들고, 문제 만들 때 꺼내 쓴다.
 
 흐름
+    0. 바뀐 조각만 (#64)             chunks.json 해시와 비교 → drop_sources(사라진 출처 정리) → rewrite_pages → build(새 개념)
     1. 만들기 (새 노트를 적재한 뒤)  build: 노트마다 개념 뽑기 → 같은 개념 합치기 → 개념마다 페이지 쓰기 → 목차에 "-"
     2. 출처 채우기 (만든 뒤, #50)    fill_sources: 개념 이름으로 검색한 조각 중 "[개념]에 대한 조각"을 출처에 더함
     3. 쓰기 (문제 만들 때)           wiki_page·key_points(생성·채점 맥락), page_sources(조각의 이름표), mark_asked·mark_skipped(목차)
@@ -12,6 +13,7 @@
     - 켜고 끌 수 있다 (WIKI_ON). "검색만" vs "위키 + 검색"을 승인율로 비교하려고
 """
 
+import hashlib
 import json
 import re
 import threading
@@ -21,13 +23,80 @@ import anthropic
 from pydantic import BaseModel
 
 from chagok.generate import ask_claude, format_chunks, tag
-from chagok.store import ROOT, same_chunk
+from chagok.store import ROOT, ingest, load_chunks, same_chunk
 
 WIKI_ON = True  # False면 위키 없이 "검색만"
 WIKI_MODEL = "claude-haiku-5-5"
 WIKI = ROOT / "wiki"
 INDEX = WIKI / "index.md"
 SKIP = "x"  # 목차 날짜 칸: 개념 아님으로 빠진 개념
+
+# 0. 바뀐 조각 찾기 (#64) ────────────────────────────────
+
+# {조각 id: 조각 글 sha256}. 위키가 어느 버전의 노트 조각을 반영했는지.
+# 노트 단위로 비교하면 한 글자만 고쳐도 그 노트를 쓰는 페이지 12~52개를 다시 써서, 조각 단위로 비교한다
+HASHES = WIKI / "chunks.json"
+
+
+def chunk_hashes(chunks: list[dict]) -> dict[str, str]:
+    """조각마다 글(머리말 포함) sha256. {조각 id: 해시}"""
+    return {c["id"]: hashlib.sha256(c["text"].encode()).hexdigest() for c in chunks}
+
+
+def diff_hashes(old: dict, new: dict) -> tuple[list[str], list[str], list[str]]:
+    """지난번 해시(old)와 지금 해시(new) → (새로 생김, 고침, 지움) 조각 id 목록."""
+    added = sorted(new.keys() - old.keys())
+    deleted = sorted(old.keys() - new.keys())
+    changed = sorted(key for key in old.keys() & new.keys() if old[key] != new[key])
+    return added, changed, deleted
+
+
+def drop_sources(ids: set[str]) -> list[str]:
+    """위키 출처 중 지금 조각 목록(ids)에 없는 조각을 뺀다. 지운 개념 이름을 돌려준다.
+
+    - ids: 적재를 다시 돌린 뒤의 조각 id 전체 → 지운 노트의 조각, 고친 노트에서 소제목이 바뀐 조각은 여기 없음
+    - 비교는 same_chunk (## 단위로 적힌 옛 출처도 그 아래 ### 조각과 맞물리게)
+    - 출처가 하나도 안 남은 개념은 페이지 파일과 목차 줄을 지우고,
+      남은 페이지의 '관련 개념' 링크에서도 그 이름을 지운다 (build 끝부분과 같은 처리)
+    """
+    index = load_index()
+    removed = []
+    for name in [n for n in index if page_path(n).exists()]:
+        sources = page_sources(name)
+        keep = [s for s in sources if any(same_chunk(i, [s]) for i in ids)]
+        if not keep:
+            page_path(name).unlink()
+            del index[name]
+            removed.append(name)
+        elif len(keep) < len(sources):
+            head = read_page(name).split("## 출처\n")[0]
+            page_path(name).write_text(head + "## 출처\n" + "".join(f"- {s}\n" for s in keep), encoding="utf-8")
+
+    if removed:
+        save_index(index)
+        links = {f"- [[{r}]]" for r in removed}
+        for name in [n for n in index if page_path(n).exists()]:
+            lines = read_page(name).split("\n")
+            if links & set(lines):
+                page_path(name).write_text("\n".join(x for x in lines if x not in links), encoding="utf-8")
+    return removed
+
+
+def rewrite_pages(names: list[str], chunks: list[dict], client) -> None:
+    """개념 페이지를 지금 출처 조각으로 다시 쓴다 (PAGE_SYSTEM 그대로). 출처 목록·목차 출제 날짜는 그대로.
+
+    - names: 고치거나 지운 조각을 출처로 쓰던 개념 (drop_sources 뒤에 남은 것)
+    - 핵심 포인트가 0개로 나오면 옛 페이지를 그대로 둠 (build처럼 지우면 목차·출제 기록이 흔들림)
+    """
+    index = list(load_index())
+    for name in names:
+        sources = page_sources(name)
+        page = ask_page(name, sources, chunks, index, client)
+        if not page.points:
+            print(f"그대로 둠: {name} (핵심 포인트 0개)")
+            continue
+        save_page(Concept(name=name, sources=sources), page)
+
 
 # 1. 만들기 ──────────────────────────────────────────────
 
@@ -159,6 +228,15 @@ def tidy_concepts(
     return tidied, log
 
 
+def ask_page(name: str, sources: list[str], chunks: list[dict], names: list[str], client: anthropic.Anthropic) -> Page:
+    """출처 조각만 보고 개념 페이지 내용을 쓴다 (build·rewrite_pages 공통). 관련 개념은 names(목차) 안에서만."""
+    found = [ch for ch in chunks if any(same_chunk(ch["id"], [s]) for s in sources)]
+    user = "\n\n".join([tag("concept", name), tag("related_candidates", ", ".join(names)), tag("note_chunks", format_chunks(found))])
+    page = ask_claude(client, WIKI_MODEL, PAGE_SYSTEM, user, Page, f"{name}: 페이지 쓰기")
+    page.related = [r for r in page.related if r in names and r != name]
+    return page
+
+
 def save_page(concept: Concept, page: Page) -> None:
     """wiki/{개념}.md: # 이름 / ## 정의 / ## 핵심 포인트 / ## 관련 개념 ([[이름]]) / ## 출처 (조각 id)"""
     lines = [f"# {concept.name}", "", "## 정의", page.definition, "", "## 핵심 포인트"]
@@ -207,10 +285,7 @@ def build(notes: list[str], chunks: list[dict], client: anthropic.Anthropic) -> 
     names = list(index) + list(merged)
     pages, skipped = {}, []
     for c in merged.values():
-        found = [ch for ch in chunks if ch["id"] in c.sources]
-        user = "\n\n".join([tag("concept", c.name), tag("related_candidates", ", ".join(names)), tag("note_chunks", format_chunks(found))])
-        page = ask_claude(client, WIKI_MODEL, PAGE_SYSTEM, user, Page, f"{c.name}: 페이지 쓰기")
-        page.related = [r for r in page.related if r in names and r != c.name]
+        page = ask_page(c.name, c.sources, chunks, names, client)
         if not page.points:
             skipped.append(c.name)
             print(f"건너뜀: {c.name} (핵심 포인트 0개)")
@@ -348,14 +423,15 @@ def mark_skipped(name: str) -> None:
 
 
 if __name__ == "__main__":
-    # 실행: uv run --env-file .env python -m chagok.wiki [노트 파일 이름 ...]
-    #       노트를 안 주면 아직 위키 출처에 없는 노트만 → build, 확인, docs/graph.json
+    # 실행: uv run --env-file .env python -m chagok.wiki
+    #       wiki/chunks.json과 조각 해시를 비교해 새로 생기거나 고치거나 지운 조각만 반영 → 확인, docs/graph.json
+    #       바뀐 조각이 없으면 위키를 건드리지 않음 (실험 조건 고정)
     #       --fill [개념 ...]: 출처 채우기 (개념을 안 주면 목차 전체, "x"는 빼고)
     import sys
     import tempfile
     from types import SimpleNamespace
 
-    from chagok.search import load_store, make_find
+    from chagok.search import make_find
 
     def fake_ai(output):  # 가짜 Claude: 늘 같은 출력
         parse = lambda **_: SimpleNamespace(stop_reason="end_turn", parsed_output=output)  # noqa: E731
@@ -379,6 +455,23 @@ if __name__ == "__main__":
     assert fill_sources("RAG", found, fake) == [found[1]["id"], found[2]["id"]]
     assert page_sources("RAG") == ["b.md#B > 7. 왜 GPT인가", found[1]["id"], found[2]["id"]]
     assert "## 정의\nd" in read_page("RAG") and fill_sources("RAG", found, fake) == []
+
+    # 출처 정리 (#64): b.md를 지움 → b.md만 쓰던 개념은 페이지·목차·링크까지 지움, ## 단위 옛 출처는 ### 조각과 맞물려 남음
+    save_page(Concept(name="남음", sources=["a.md#A > 1", "b.md#B > 2"]), Page(definition="d", points=["p"], related=["지움"]))
+    save_page(Concept(name="지움", sources=["b.md#B > 2"]), Page(definition="d", points=["p"], related=["남음"]))
+    save_index({**load_index(), "남음": "2026-12-01", "지움": "-"})
+    assert drop_sources({"a.md#A > 1 > 세부"}) == ["지움"]
+    assert page_sources("남음") == ["a.md#A > 1"] and "[[지움]]" not in read_page("남음")
+    assert not page_path("지움").exists() and load_index()["남음"] == "2026-12-01" and "지움" not in load_index()
+    assert drop_sources({"a.md#A > 1 > 세부"}) == []  # 두 번 돌려도 그대로
+
+    # 페이지 다시 쓰기: 새 내용, 출처·출제 날짜는 그대로, 목차에 없는 관련 개념은 뺌, 핵심 포인트 0개면 옛 페이지 그대로
+    chunks = [{"id": "a.md#A > 1 > 세부", "text": "t"}]
+    rewrite_pages(["남음"], chunks, fake_ai(Page(definition="새 정의", points=["새 포인트"], related=["퍼셉트론", "없는 개념"])))
+    assert "새 정의" in read_page("남음") and "[[퍼셉트론]]" in read_page("남음") and "없는 개념" not in read_page("남음")
+    assert page_sources("남음") == ["a.md#A > 1"] and load_index()["남음"] == "2026-12-01"
+    rewrite_pages(["남음"], chunks, fake_ai(Page(definition="빈", points=[], related=[])))
+    assert "새 정의" in read_page("남음")
     WIKI, INDEX = real_wiki, real_index
 
     # 개념 합치기: 합침, 없는 대상이면 무시, 순환은 그대로
@@ -403,11 +496,29 @@ if __name__ == "__main__":
         print(f"출처 노트가 1개뿐인 개념 {before} → {one_note()} (전체 {len(index)})")
         sys.exit(0)
 
-    # 3. 만들기: 아직 위키 출처에 없는 노트만 (다시 돌려도 이미 만든 노트는 다시 뽑지 않게)
-    chunks, _, _ = load_store()
-    done = {s.split("#")[0] for name in load_index() for s in page_sources(name)}
-    notes = sys.argv[1:] or sorted({c["file"] for c in chunks} - done)
-    added = build(notes, chunks, anthropic.Anthropic())
+    # 3. 바뀐 조각만 반영 (#64): 해시 비교 → 적재 다시 → 사라진 출처 정리 → 페이지 다시 쓰기 → 새 개념 → 해시 저장
+    chunks = load_chunks()  # raw/ 자르기만 (임베딩 없이 빠름)
+    new = chunk_hashes(chunks)
+    save_hashes = lambda: HASHES.write_text(json.dumps(new, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")  # noqa: E731
+    # chunks.json이 없으면(처음 한 번) 지금 위키가 지금 노트를 반영한다고 보고 기록만 (노트 전부를 다시 뽑지 않게)
+    old = json.loads(HASHES.read_text(encoding="utf-8")) if HASHES.exists() else new
+    added_ids, changed_ids, deleted_ids = diff_hashes(old, new)
+    if not (added_ids or changed_ids or deleted_ids):
+        save_hashes()
+        print("바뀐 조각 없음 → 위키 그대로")
+        sys.exit(0)
+    notes = sorted({i.split("#")[0] for i in added_ids + changed_ids})  # 새 개념을 뽑을 노트
+    print(f"조각 새로 생김 {len(added_ids)}, 고침 {len(changed_ids)}, 지움 {len(deleted_ids)} (노트 {notes})")
+
+    client = anthropic.Anthropic()
+    ingest()  # 검색용 store/도 지금 노트로 (로컬이라 돈 안 듦)
+    gone = changed_ids + deleted_ids
+    touched = [n for n in load_index() if page_path(n).exists() and any(same_chunk(i, page_sources(n)) for i in gone)]
+    removed = drop_sources(set(new))
+    rewrite_pages([n for n in touched if n not in removed], chunks, client)
+    added = build(notes, chunks, client)  # 목차에 이미 있는 개념은 build가 건너뜀
+    save_hashes()  # 마지막에: 중간에 멈추면 다음 실행에서 다시 "바뀐 조각"으로 잡힘
+    print(f"지운 개념 {len(removed)}개, 다시 쓴 페이지 {len(touched) - len(removed)}개")
 
     # 페이지마다: 출처가 실제 조각(## 때 출처는 ### 조각의 위 단계라 same_chunk), 관련 개념이 목차에 있는지
     index = load_index()
