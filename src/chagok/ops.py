@@ -37,6 +37,9 @@ from langsmith import (
 # (입력, 출력, 캐시 쓰기 5분, 캐시 읽기). 공식 가격표 2026-12-08 확인 (#58)
 PRICES = {
     "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
+    "kanana-2-3b": (0, 0, 0, 0),
+    "qwen3.5-9b": (0, 0, 0, 0),
+    "gemma-4-e4b": (0, 0, 0, 0),
 }
 
 
@@ -179,8 +182,14 @@ def summary(conn: psycopg.Connection, threads: list[str]) -> dict:
         "cost_per_question": sum(r[3] for r in rows) / made if made else None,
         "seconds_per_question": sum(r[4] for r in rows) / made if made else None,
         "input_tokens_per_question": total_input / made if made else None,
-        "cache_read_rate": sum(r[7] for r in rows) / total_input if total_input else None,
-        "cache_saving": 1 - sum(r[3] for r in rows) / sum(r[8] for r in rows) if sum(r[8] for r in rows) else None,
+        "cache_read_rate": (
+            sum(r[7] for r in rows) / total_input if total_input else None
+        ),
+        "cache_saving": (
+            1 - sum(r[3] for r in rows) / sum(r[8] for r in rows)
+            if sum(r[8] for r in rows)
+            else None
+        ),
         "regenerate_rate": (
             sum(r[2] > 0 for r in generated) / len(generated) if generated else None
         ),
@@ -223,10 +232,15 @@ if __name__ == "__main__":
     # 캐시를 안 쓴 호출: 캐시 칸이 None이면 0으로
     no_cache = SimpleNamespace(
         usage=SimpleNamespace(
-            input_tokens=3000, output_tokens=400, cache_creation_input_tokens=None, cache_read_input_tokens=None
+            input_tokens=3000,
+            output_tokens=400,
+            cache_creation_input_tokens=None,
+            cache_read_input_tokens=None,
         )
     )
-    meter2 = Meter(SimpleNamespace(messages=SimpleNamespace(parse=lambda **kw: no_cache)))
+    meter2 = Meter(
+        SimpleNamespace(messages=SimpleNamespace(parse=lambda **kw: no_cache))
+    )
     meter2.start()
     meter2.messages.parse(model=H)
     assert meter2.calls == [(H, 3000, 400, 0, 0)]
@@ -277,11 +291,21 @@ if __name__ == "__main__":
     assert (
         summary(conn, ["GAN#"])["cost_per_question"] is None
     )  # 만든 문제가 없으면 None
-    assert r["input_tokens_per_question"] == 8300 and r["cache_read_rate"] == 0.0  # 캐시 없으면 지금과 같음
+    assert (
+        r["input_tokens_per_question"] == 8300 and r["cache_read_rate"] == 0.0
+    )  # 캐시 없으면 지금과 같음
     assert r["cache_saving"] == 0.0
 
     # 캐시: 입력 토큰은 세 칸 합, 캐시 읽은 비율 = 읽기 ÷ 세 칸 합
-    record_run(conn, "캐시#", "캐시", "대기", {}, [(H, 1000, 400, 1000, 0), (H, 1000, 400, 0, 2000)], 10.0)
+    record_run(
+        conn,
+        "캐시#",
+        "캐시",
+        "대기",
+        {},
+        [(H, 1000, 400, 1000, 0), (H, 1000, 400, 0, 2000)],
+        10.0,
+    )
     c = summary(conn, ["캐시#"])
     assert c["input_tokens_per_question"] == 5000 and c["cache_read_rate"] == 0.4
     # 비용 (2000·0.10 + 800·0.50 + 1000·0.125 + 2000·0.01) / 100만 vs 캐시 없으면 (5000·0.10 + 800·0.50) / 100만
