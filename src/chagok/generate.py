@@ -8,17 +8,20 @@
     - 컨텍스트는 적게: 조각 묶음 + 내가 승인한 문제 예시 (eval/review_examples.md)
     - 채점 포인트 칸은 반드시 채운다 (검사하지 않음 → 출력 형식으로 강제)
 
-여기에 같이 둔 공통: ask_claude (Claude 부르기), format_chunks (조각 → 지시문 글). 위키·판단·검사·채점도 쓴다
+여기에 같이 둔 공통: ask_claude (Claude 부르기), ask_model (생성 모델 고르기: Claude / 자체 모델, #66), format_chunks (조각 → 지시문 글). 위키·판단·검사·채점도 쓴다
 """
 
+import os
 from pathlib import Path
 
 import anthropic
+import openai
 from pydantic import BaseModel
 
 from chagok.store import ROOT
 
-MODEL = "claude-haiku-5-5"
+MODEL = "claude-haiku-5-5"  # 생성 모델. "claude-"로 시작하면 Claude, 아니면 자체 모델(vLLM에 띄운 모델 이름) (#66)
+FALLBACK_MODEL = "claude-haiku-5-5"  # 자체 모델이 실패하면 쓰는 대체 경로
 MAX_TOKENS = 16000
 EXAMPLES = ROOT / "eval" / "review_examples.md"
 USE_EXAMPLES = True  # 승인 문제 예시를 보여 줄지 (#54: 예시를 보고 질문 모양·범위를 맞추게, 기획서 원칙 4)
@@ -91,6 +94,36 @@ def ask_claude(client: anthropic.Anthropic, model: str, system, user: str, outpu
     return response.parsed_output
 
 
+def ask_model(client, system, user: str, output_format, what: str):
+    """생성 전용: MODEL을 보고 Claude / 자체 모델(vLLM) 중 하나에 묻는다. 검사·채점은 ask_claude 그대로 (#66).
+
+    - Claude: ask_claude 그대로 (보내는 지시문·설정이 감싸기 전과 같음)
+    - 자체 모델: vLLM의 OpenAI 호환 API (주소는 .env의 VLLM_BASE_URL), 출력 형식은 vLLM이 스키마로 강제.
+      system 블록의 cache_control은 Anthropic 전용이라 글자만 보냄 (vLLM은 서버가 알아서 캐시).
+      토큰은 client.calls(ops.Meter)에 (모델, 입력, 출력, 0, 0)으로 기록
+    - 자체 모델이 실패하면(서버 꺼짐·형식 깨짐 등) Claude로 다시. 실험에선 "[대체]" 줄로 몇 번인지 본다
+    """
+    if MODEL.startswith("claude-"):
+        return ask_claude(client, MODEL, system, user, output_format, what)
+    try:
+        text = system if isinstance(system, str) else "".join(block["text"] for block in system)
+        vllm = openai.OpenAI(base_url=os.environ["VLLM_BASE_URL"], api_key="EMPTY")  # vLLM은 키 검사 안 함
+        completion = vllm.chat.completions.parse(
+            model=MODEL,
+            max_tokens=MAX_TOKENS,
+            messages=[{"role": "system", "content": text}, {"role": "user", "content": user}],
+            response_format=output_format,
+        )
+        choice = completion.choices[0]
+        if choice.finish_reason == "length" or choice.message.parsed is None:
+            raise RuntimeError(f"{what} 실패 ({choice.finish_reason})")
+        client.calls.append((MODEL, completion.usage.prompt_tokens, completion.usage.completion_tokens, 0, 0))
+        return choice.message.parsed
+    except Exception as e:
+        print(f"[대체] {what}: {e} → {FALLBACK_MODEL}", flush=True)
+        return ask_claude(client, FALLBACK_MODEL, system, user, output_format, what)
+
+
 def format_chunks(chunks: list[dict]) -> str:
     """조각들 → 지시문에 넣을 글. 조각마다 "출처: id" 줄 + 본문."""
     return "\n\n".join(f"출처: {chunk['id']}\n{chunk['text']}" for chunk in chunks)
@@ -147,7 +180,7 @@ def generate(
             "\n\n" + tag("previous_questions", "\n".join(f"- {q}" for q in avoid))
             + "\n위 질문들과 같은 내용을 묻지 말고, 이 개념만의 다른 점을 묻는 문제를 만들어라."
         )
-    return ask_claude(client, MODEL, system, user, Question, f"{concept}: 생성")
+    return ask_model(client, system, user, Question, f"{concept}: 생성")
 
 
 if __name__ == "__main__":
@@ -164,4 +197,28 @@ if __name__ == "__main__":
     same = [i for i, e in enumerate(examples, 1) if e["concept"] == "퍼셉트론"]
     assert same and all(f'<example index="{i}">\n개념: 퍼셉트론\n' in text for i in same) and f"예시 {same[0]}" in user
     print(f"승인 예시 {len(examples)}개")
+
+    # 자체 모델 경로 (서버 없이, 가짜 openai): system이 글자로 펴지는지, 토큰이 기록되는지 (#66)
+    MODEL = "fake-vllm"
+    vllm_sent = {}
+    usage = SimpleNamespace(prompt_tokens=100, completion_tokens=20)
+    message = SimpleNamespace(parsed=Question(question="Q", answer="A", points=["p"]))
+    completion = SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=message)], usage=usage)
+    openai.OpenAI = lambda **kw: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+        parse=lambda **kw: vllm_sent.update(kw) or completion)))
+    os.environ.setdefault("VLLM_BASE_URL", "http://fake")
+    fake.calls = []
+    generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake)
+    system_text = vllm_sent["messages"][0]["content"]
+    assert isinstance(system_text, str) and system_text.count("<example index=") == len(examples)
+    assert vllm_sent["model"] == "fake-vllm" and fake.calls == [("fake-vllm", 100, 20, 0, 0)]
+
+    # 대체 경로: 자체 모델이 터지면 Claude로, Claude엔 캐시 블록 그대로
+    def down(**kw):
+        raise ConnectionError("서버 꺼짐")
+
+    openai.OpenAI = down
+    sent.clear()
+    generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake)
+    assert sent["model"] == FALLBACK_MODEL and sent["system"][0]["cache_control"] == {"type": "ephemeral"}
     print("OK")
