@@ -61,7 +61,7 @@ RRF: 두 순위를 등수로 합침 → 상위 10개 조각
 ```
 개념 + 묶음 조각 + 위키 개념 페이지 + 내가 승인한 문제 예시
   ▼
-Claude Haiku 5.5 → 질문 · 모범 답안 · 채점 포인트
+생성 모델(기본 Claude Haiku 5.5) → 질문 · 모범 답안 · 채점 포인트
 ```
 
 - 지시문 형식 (exp-019): 지시문 8개(생성·검사·판단·채점·위키 4개)가 같은 XML 태그 순서 `<role>` → `<context>` → `<criteria>` → `<output>` → `<notes>`. 자료도 태그로 (`<note_chunks>`, `<examples><example>` 등, `generate.tag`). 내용 줄은 "~다."로 끝낸다
@@ -73,8 +73,12 @@ Claude Haiku 5.5 → 질문 · 모범 답안 · 채점 포인트
   - 개념마다 달라지는 것(위키 페이지, 노트 조각, 탈락 이유, 지난 질문)은 모두 user 메시지로
 - 출력 형식을 정해 두어(`Question`) 채점 포인트 칸이 항상 채워진다.
 - 생성 모델은 싸게 여러 번 돌려 보려고 Haiku로 시작했다. 고도화 때 Sonnet·Opus와 승인율로 비교한다.
+- 생성 모델 교체 (#66): 생성만 `generate.ask_model`을 거친다. `MODEL`(실험 설정 `gen_model`)이 `claude-`로 시작하면 Claude, 아니면 vLLM에 띄운 자체 모델
+  - 자체 모델은 OpenAI 호환 API(`openai` 패키지, 주소는 `VLLM_BASE_URL`)로 부르고, 출력 형식(`Question`)은 vLLM이 스키마로 강제한다. `cache_control`은 Anthropic 전용이라 system 글자만 보낸다
+  - 토큰은 `Meter` 기록에 같이 쌓는다 (캐시 칸 0). 실패하면(서버 꺼짐·형식 깨짐) `[대체]` 줄을 남기고 Claude(`FALLBACK_MODEL`)로 다시
+  - 검사·채점·검색 판단·위키는 Claude 그대로 (만드는 AI와 검사하는 AI 분리, 채점기가 같아야 모델 비교가 공정)
 
-- 개념 몇 개로 만들어 보기는 실험의 `--limit`으로 (`python -m chagok.generate`는 예시 꺼내기 확인만)
+- 개념 몇 개로 만들어 보기는 실험의 `--limit`으로 (`python -m chagok.generate`는 예시 꺼내기·자체 모델 경로·대체 경로 확인만, API 없이)
 
 ## 근거 루프
 만든 문제를 검사 AI가 근거·분명함 두 기준으로 통과/탈락 판정한다. `src/chagok/check.py`

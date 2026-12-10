@@ -13,6 +13,7 @@ ANTHROPIC_API_KEY=…         # 생성·검사·채점
 DATABASE_URL=postgresql://… # Neon 진짜 DB (문제·검토·운영 기록·멈춘 흐름)
 TEST_DATABASE_URL=postgresql://…  # Neon 시험용 브랜치 (시험·실험)
 RESEND_API_KEY=… MAIL_TO=…  # 메일
+VLLM_BASE_URL=http://…:8000/v1  # 자체 생성 모델 서버 (선택, gen_model이 claude-가 아닐 때만)
 LANGSMITH_TRACING=true LANGSMITH_API_KEY=… LANGSMITH_PROJECT=chagok  # 실행 기록 (선택)
 ```
 
