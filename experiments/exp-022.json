@@ -1,0 +1,13 @@
+{
+  "name": "exp-022",
+  "changed": "생성 모델 교체 구조 (#66: generate.ask_model, gen_model이 claude-면 Claude, 아니면 vLLM + 실패 시 Claude 대체). Claude 경로로 잼, 나머지는 exp-021과 같음",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4
+}
