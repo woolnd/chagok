@@ -788,3 +788,21 @@ $ uv run --env-file .env python -m chagok.wiki --fill
   - Gemma는 L4에서 CUDA 그래프를 꺼 속도 비교 못 함
   - 채점 Batch API·처리량 측정은 안 함
 - 겪은 것: cloudflared 429(Colab IP 공유) → ngrok 고정 주소로 우회, 셀 2를 두 번 눌러 서버 둘 → GPU 메모리 부족, `--api-key` 값이 `-`로 시작하면 argparse 오류 → `--api-key=KEY`
+
+## 2026-12-11 · 수식 검사(LaTeX)·생성 지시문 두 줄 (`feat/#70-formula-prompt`)
+
+왜
+- #68에서 Gemma 반려 6개 중 수식 3(`$\Delta W$`, `$\gamma$`, `F(x)`)·질문 두 개 묶기 2. `grade.FORMULA`가 LaTeX·함수 표기를 못 잡음
+
+바꾼 것
+- `grade.FORMULA`: LaTeX `$…$`, `\명령`, 한 글자 함수 표기 `F(x)` 추가 (검사·채점이 같이 씀)
+- 생성 지시문 `<output>`: "질문은 한 가지만", "답안은 수식·기호 없이 말로". 공통 기준 `CRITERIA`는 그대로 → 채점 일치율 다시 안 잼
+
+확인 항목
+- 자체 시험: 잡을 것 4개(#68 반려), 안 잡을 것 4개(`ReLU(x)`, `softmax(z)`, `GPU(L4)`, `(A)`)
+- 내 판정 55건: 새로 잡히는 것 0, 승인 잘못 잡음 0
+- 한 번에 하나씩 (저장 입력, 개념 50개): ① 수식 검사는 `829b82b`를 임시 worktree에서, ② 지시문은 그 위에서
+  - Claude: 45·47 → ① 45 → ② 44 (흔들림 폭 안)
+  - Gemma (L4 bf16): 36·38 → ① 40 → ② 42, 버림 6 → 4, 다시 만듦 0.54·0.58 → 0.34
+- Claude 44 vs Gemma 42: 근거 1.00·1.00, 시간 2.8초·7.3초(Gemma는 CUDA 그래프 끔), 비용 $0.0019·약 $0.0015
+- 남은 것: Gemma 반려 4(노트보다 많이 묻기·겹친 조건·맞춤), ①②는 한 번씩만 잼
