@@ -765,3 +765,26 @@ $ uv run --env-file .env python -m chagok.wiki --fill
 - Claude 경로가 보내는 내용이 2550f61과 같음 (가짜 client로 두 경우 비교)
 - 감싼 뒤 exp-022 (Claude 경로, 두 번): 1.00·1.00, 다시 만듦 0.45·0.36, $0.0027·0.0028, 실제 6초, 대체 0번 → 동작 그대로
 - 남은 것: 자체 모델 실제 연결·가격표(`ops.PRICES`, GPU 시간당)·LangSmith 기록은 4단계 (vLLM 서버 띄운 뒤)
+
+## 2026-12-11 · vLLM 생성 모델 비교 (`feat/#68-vllm-compare`)
+
+왜
+- 고도화 4단계: 맥북에서도 돌릴 수 있는 2026년 공개 모델(10B 이하) 중 차곡 생성에 가장 나은 후보를 Claude와 같은 조건으로 고름
+
+바꾼 것
+- 저장 입력: `experiment.py --save-inputs`로 exp-022 검색 결과를 `eval/inputs-v1.json`(개념 50개)에 저장, 설정 `inputs`가 있으면 검색·판단 건너뛰고 생성 (`graph.py` START 분기)
+- `colab/vllm_serve.ipynb`: 설치 → 서버 → 터널 → 맛보기 → 끄기
+- exp-023~030: Claude·Kanana-2-3B·Qwen3.5-9B·Gemma 4 E4B 두 번씩 (4개 동시, 채점은 Claude)
+
+확인 항목
+- 개념 50개 중 승인 (1차·2차): Claude 45·47, Gemma 36·38, Qwen 30·21, Kanana 19·16
+- 근거 통과: Claude 0.98·1.00, Gemma 0.98·0.96, Qwen 0.90·0.86, Kanana 0.72·0.60
+- 대체: Kanana 1차 1번(출력 2000 한도 초과), 나머지 0
+- 흔들림: Claude·Gemma 2개, Kanana 3개, Qwen 9개
+- 결론: 후보 Gemma 4 E4B. 운영 기본값은 Claude 그대로
+- 남은 것
+  - Gemma 반려에 LaTeX 수식(`$\Delta W$`, `F(x)`)이 나오는데 `grade.FORMULA`가 못 잡음 (확인함)
+  - 지시문이 Claude에 맞춰 다듬어져 Claude에 유리한 비교
+  - Gemma는 L4에서 CUDA 그래프를 꺼 속도 비교 못 함
+  - 채점 Batch API·처리량 측정은 안 함
+- 겪은 것: cloudflared 429(Colab IP 공유) → ngrok 고정 주소로 우회, 셀 2를 두 번 눌러 서버 둘 → GPU 메모리 부족, `--api-key` 값이 `-`로 시작하면 argparse 오류 → `--api-key=KEY`
