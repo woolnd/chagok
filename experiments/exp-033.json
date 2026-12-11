@@ -1,0 +1,14 @@
+{
+  "name": "exp-033",
+  "changed": "① + 생성 지시문 <output>에 '질문은 한 가지만'·'답안은 수식·기호 없이 말로' (#70 ②). 생성 Claude Haiku 5.5, 저장 입력 inputs-v1, 나머지 exp-027과 같음",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4,
+  "inputs": "eval/inputs-v1.json"
+}

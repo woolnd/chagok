@@ -1,0 +1,14 @@
+{
+  "name": "exp-034",
+  "changed": "① + 생성 지시문 <output>에 '질문은 한 가지만'·'답안은 수식·기호 없이 말로' (#70 ②). 생성 Gemma 4 E4B-it, 서버 설정·저장 입력은 exp-030과 같음 (L4 bf16, max-model-len 6144·enforce-eager)",
+  "gen_model": "gemma-4-e4b",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4,
+  "inputs": "eval/inputs-v1.json"
+}
