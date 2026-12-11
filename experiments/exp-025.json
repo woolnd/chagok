@@ -1,0 +1,14 @@
+{
+  "name": "exp-025",
+  "changed": "생성 Qwen3.5-9B (#68: vLLM, Colab L4 bf16, max-model-len 8192, 생각 끔, 메모리 부족으로 이미지 입력 끔·gpu 0.95·max-num-seqs 16). 저장 입력 inputs-v1, 나머지 exp-023과 같음",
+  "gen_model": "qwen3.5-9b",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4,
+  "inputs": "eval/inputs-v1.json"
+}

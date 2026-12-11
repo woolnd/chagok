@@ -1,0 +1,14 @@
+{
+  "name": "exp-023",
+  "changed": "저장 입력 기준선 (#68: eval/inputs-v1.json, 검색·판단 건너뛰고 지난 질문 없음). 생성 Claude Haiku 5.5, 나머지 exp-022와 같음. 평가셋 50개 한 번",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4,
+  "inputs": "eval/inputs-v1.json"
+}

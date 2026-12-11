@@ -1,0 +1,14 @@
+{
+  "name": "exp-024",
+  "changed": "생성 Kanana-2-3B-instruct (#68: Colab L4 bf16, 터널). 저장 입력 inputs-v1, 나머지 exp-023과 같음",
+  "gen_model": "kanana-2-3b",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4,
+  "inputs": "eval/inputs-v1.json"
+}
