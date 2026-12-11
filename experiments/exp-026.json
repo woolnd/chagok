@@ -1,0 +1,14 @@
+{
+  "name": "exp-026",
+  "changed": "생성 Gemma 4 E4B-it (#68: vLLM, Colab L4 bf16, 글자만, 메모리 부족으로 max-model-len 6144·max-num-seqs 16·enforce-eager(CUDA 그래프 끔 → 시간은 다른 모델과 비교 못 함)). 저장 입력 inputs-v1, 나머지 exp-023과 같음",
+  "gen_model": "gemma-4-e4b",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4,
+  "inputs": "eval/inputs-v1.json"
+}

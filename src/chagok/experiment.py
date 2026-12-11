@@ -40,6 +40,7 @@ DEFAULTS = {
     "ef_search": 64,
     "wiki_on": True,
     "workers": 1,  # 동시에 만드는 문제 수 (#60). 1 = 하나씩 (exp-017까지와 같음)
+    "inputs": "",  # 저장된 입력 파일 (#68). 있으면 검색·판단 없이 그 조각 묶음으로 바로 생성, 지난 질문도 안 줌 → 모델끼리 같은 입력
 }
 
 
@@ -63,12 +64,14 @@ def load_config(path: Path) -> dict:
     return cfg
 
 
-def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | None = None) -> list[dict]:
+def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | None = None, inputs: dict | None = None) -> list[dict]:
     """평가셋 개념마다 그래프를 한 번 (generate_batch와 같지만 조각·이름표를 평가셋에서). cfg["workers"]개를 동시에.
 
     - thread = "실험 번호#개념", 실행마다 시간·호출을 runs에 기록
     - questions: 만든 문제가 이만큼 모이면 멈춤 (실험끼리 채점 수를 같게). 동시에 돌던 게 넘치면 뒤는 버림
-    출력: 실행마다 {"concept", "thread", "result", "question"(대기일 때), "chunks"(근거 조각), "precision", "verdict"}
+    - inputs: {개념: 저장된 입력} (#68). 있으면 ask에 given으로 → 검색·판단 건너뜀
+    출력: 실행마다 {"concept", "thread", "result", "question"(대기일 때), "chunks"(근거 조각), "precision", "verdict",
+          "saved"(조각 묶음이 정해졌으면 저장할 입력 = --save-inputs)}
     """
     results = []
 
@@ -76,7 +79,8 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | No
         concept, thread = c["concept"], f"{cfg['name']}#{c['concept']}"
         meter.start()
         start = time.time()
-        out = graph_mod.ask(graph, concept, thread, {"experiment": cfg["name"]}, c["target"])
+        given = inputs[concept] if inputs else None
+        out = graph_mod.ask(graph, concept, thread, {"experiment": cfg["name"]}, c["target"], given)
         result = "대기" if "__interrupt__" in out else out["result"]
         record_run(conn, thread, concept, result, out, meter.calls, time.time() - start)
         results.append({
@@ -87,6 +91,8 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | No
             "chunks": graph_mod.focus_chunks(out) if result == "대기" else [],
             "precision": out.get("precision"),
             "verdict": out.get("verdict"),
+            "saved": {"target": c["target"], "chunks": graph_mod.focus_chunks(out), "bundles": out["bundles"][:1],
+                      "page": out.get("page", "")} if out.get("bundles") else None,
         })
         print(f"  {concept}: {result}", flush=True)
 
@@ -141,6 +147,7 @@ if __name__ == "__main__":
     # 실행: uv run --env-file .env python -m chagok.experiment experiments/exp-000.json
     #       --limit N: 개념 N개만 고르게 띄워서 (보고서에는 안 남김)
     #       --questions N: 문제 N개가 모이면 멈춤, 쉬운·어려운 개념을 번갈아 매번 같은 순서로 (보고서에는 안 남김)
+    #       --save-inputs 경로: 개념마다 정해진 조각 묶음·위키를 파일로 (#68, 보고서에는 안 남김). 설정 "inputs"로 다시 씀
     import csv
     import sys
     import tempfile
@@ -172,6 +179,7 @@ if __name__ == "__main__":
     cfg = load_config(Path(sys.argv[1]))
     limit = int(sys.argv[sys.argv.index("--limit") + 1]) if "--limit" in sys.argv else None
     questions = int(sys.argv[sys.argv.index("--questions") + 1]) if "--questions" in sys.argv else None
+    save_to = Path(sys.argv[sys.argv.index("--save-inputs") + 1]) if "--save-inputs" in sys.argv else None
     with open(ROOT / "eval" / "concepts.csv", encoding="utf-8") as f:
         concepts = list(csv.DictReader(f))
     if limit:
@@ -179,6 +187,9 @@ if __name__ == "__main__":
     elif questions:  # 쉬운(앞 절반)·어려운(뒤 절반) 번갈아
         half = len(concepts) // 2
         concepts = [c for pair in zip(concepts[:half], concepts[half:]) for c in pair] + concepts[2 * half:]
+    inputs = json.loads((ROOT / cfg["inputs"]).read_text(encoding="utf-8")) if cfg["inputs"] else None
+    if inputs:  # 저장할 때 노트 부족·개념 아님으로 끝난 개념은 빠짐
+        concepts = [c for c in concepts if c["concept"] in inputs]
     print(f"{cfg['name']} · {cfg['changed']} · 개념 {len(concepts)}개")
 
     # 3. 검색 점수 (전체 노트로, 실제로 문제를 만들 때와 같은 조건. search.py 평가(노트 16개 고정)와는 다른 숫자)
@@ -193,6 +204,8 @@ if __name__ == "__main__":
     # 4. 실행: 시험용 브랜치, 위키 목차는 건드리지 않음 (실험 문제가 진짜 검토 목록·메일에 섞이지 않게)
     graph_mod.mark_asked = lambda name, d: None
     graph_mod.mark_skipped = lambda name: None
+    if inputs:  # 지난 질문은 먼저 끝난 문제에 따라 달라져서 (동시에 돌면 순서도) 모델끼리 입력이 같도록 뺌
+        graph_mod.related_questions = lambda conn, chunks: []
     db.reset()
     conn = db.connect(test=True)
     db.setup(conn)
@@ -202,8 +215,12 @@ if __name__ == "__main__":
     for c in concepts:  # 출제 조각 = 평가셋 정답 조각 중 노트 순서로 첫 조각, 이름표 = 평가셋 개념
         c["target"] = next(ch["id"] for ch in chunks if same_chunk(ch["id"], c["answers"].split(";")))
     wall = time.time()
-    results = run(cfg, concepts, graph, conn, meter, questions)
+    results = run(cfg, concepts, graph, conn, meter, questions, inputs)
     wall = time.time() - wall  # 실제로 흐른 시간 (병렬이면 실행마다 시간을 더한 것보다 짧음)
+    if save_to:
+        saved = {r["concept"]: r["saved"] for r in results if r["saved"]}
+        save_to.write_text(json.dumps(saved, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"→ {save_to}에 개념 {len(saved)}개 (빠진 것: {[r['concept'] for r in results if not r['saved']]})")
 
     # 5. 채점 (채점 비용은 문제 만드는 비용이 아니라서 따로 client)
     labeled, client = load_labeled(EXAMPLES), anthropic.Anthropic()
@@ -221,7 +238,7 @@ if __name__ == "__main__":
     for r, g in zip(made, grades):  # 반려 이유 (지시문을 바꾸기 전·후로 달라졌는지 보려고)
         if g.decision != "승인":
             print(f"\n[반려] {r['concept']}\n  질문: {r['question']['question']}\n  이유: {g.reason}")
-    if limit is None and questions is None:
+    if limit is None and questions is None and save_to is None:
         with open(REPORT, "a", encoding="utf-8") as f:  # 지난 실험 줄은 그대로 두고 끝에 이어 쓰기
             f.write(line + "\n")
         print(f"→ {REPORT.relative_to(ROOT)}에 추가")

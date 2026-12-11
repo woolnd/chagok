@@ -218,7 +218,8 @@ def build_graph(
     for name, node in [("search", search), ("judge", judge_), ("generate", generate_),
                        ("check", check_), ("save", save), ("review", review_)]:
         graph.add_node(name, node)
-    graph.add_edge(START, "search")
+    # 시작: 저장된 입력(bundles)이 있으면 검색·판단을 건너뛰고 바로 생성 (#68 모델 비교), 없으면 검색부터
+    graph.add_conditional_edges(START, lambda s: "generate" if s.get("bundles") else "search", ["search", "generate"])
     graph.add_edge("search", "judge")
     # 검색 루프: 끝난 이유(result)가 있으면 끝, 충분하면 생성, 아니면 다시 검색
     graph.add_conditional_edges(
@@ -239,10 +240,13 @@ def build_graph(
 # 3. 이번 주 문제 만들기 ─────────────────────────────────
 
 
-def ask(graph, concept: str, thread: str, metadata: dict, target: str) -> dict:
-    """조각 하나로 그래프를 돌린다 (검토 직전에 멈춤). 마지막 State를 돌려준다."""
+def ask(graph, concept: str, thread: str, metadata: dict, target: str, given: dict | None = None) -> dict:
+    """조각 하나로 그래프를 돌린다 (검토 직전에 멈춤). 마지막 State를 돌려준다.
+
+    given: 처음 State에 더할 값. 저장된 입력 {"chunks", "bundles", "page"}을 주면 검색·판단 없이 생성부터 (#68)
+    """
     return graph.invoke(
-        {"concept": concept, "page": wiki_page(concept), "thread": thread, "query": concept, "target": target},
+        {"concept": concept, "page": wiki_page(concept), "thread": thread, "query": concept, "target": target, **(given or {})},
         {"configurable": {"thread_id": thread}, "run_name": concept, "metadata": {**metadata, "thread": thread}},
     )
 
@@ -437,6 +441,16 @@ def self_test() -> None:
     par = generate_batch(5, app, conn, meter, chunks, workers=3)
     assert sorted((r["concept"], r["result"]) for r in par) == [("GRU", "대기"), ("XOR 게이트", "대기"), ("점수", "개념 아님")], par
     assert dict(conn.execute("SELECT concept, input_tokens FROM runs WHERE result = '대기'").fetchall()) == {"GRU": 3, "XOR 게이트": 7}
+    conn.close()
+
+    # 저장된 입력 (#68): bundles를 주면 검색 판단 없이 바로 생성 → 검사 → 저장. 판단이 불리면 기록돼서 실패
+    judged = []
+    me.judge = lambda concept, *_: judged.append(concept)
+    me.generate = lambda *_, **__: Question(question="Q", answer="A", points=["p"])
+    conn = db.connect(test=True)
+    app = build_graph(lambda q: [], [], Meter(None), conn, test=True, candidates=near)
+    out = ask(app, "GRU", "frozen#3", {}, "b1", given={"chunks": [chunks[3]], "bundles": [["b1"]], "page": ""})
+    assert judged == [] and "__interrupt__" in out and out["question"]["question"] == "Q", (judged, out)
     conn.close()
     db.reset()
     for k, v in real.items():

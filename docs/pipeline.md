@@ -77,6 +77,11 @@ RRF: 두 순위를 등수로 합침 → 상위 10개 조각
   - 자체 모델은 OpenAI 호환 API(`openai` 패키지, 주소는 `VLLM_BASE_URL`)로 부르고, 출력 형식(`Question`)은 vLLM이 스키마로 강제한다. `cache_control`은 Anthropic 전용이라 system 글자만 보낸다
   - 토큰은 `Meter` 기록에 같이 쌓는다 (캐시 칸 0). 실패하면(서버 꺼짐·형식 깨짐) `[대체]` 줄을 남기고 Claude(`FALLBACK_MODEL`)로 다시
   - 검사·채점·검색 판단·위키는 Claude 그대로 (만드는 AI와 검사하는 AI 분리, 채점기가 같아야 모델 비교가 공정)
+- 모델 비교 (#68): 저장 입력(`eval/inputs-v1.json`, 개념마다 출제 조각·묶음·위키 페이지)을 실험 설정 `inputs`로 주면 검색·판단을 건너뛰고 바로 생성. 지난 질문은 넣지 않음 → 모든 모델이 같은 입력을 받음
+  - 저장 입력 만들기: `python -m chagok.experiment experiments/exp-022.json --save-inputs eval/inputs-v1.json`
+  - 서버는 `colab/vllm_serve.ipynb` (Colab L4, vLLM 0.35.0, bf16, 터널은 cloudflared, 막히면 ngrok). 모델을 바꿀 땐 `pkill -f "vllm serve"` → GPU 0 MiB 확인 → 셀 2를 한 번만
+  - L4 24GB에 맞춘 모델별 옵션: Qwen3.5-9B는 이미지 끔·`--gpu-memory-utilization 0.95`·`--max-num-seqs 16`, Gemma 4 E4B는 글자만(`Gemma4ForCausalLM`)·0.95·16·`--max-model-len 6144`·`--enforce-eager`
+  - 자체 모델 출력 한도는 2000 토큰(`VLLM_MAX_TOKENS`, 서버 길이 = 입력 + 출력), Qwen 생각 모드는 끔
 
 - 개념 몇 개로 만들어 보기는 실험의 `--limit`으로 (`python -m chagok.generate`는 예시 꺼내기·자체 모델 경로·대체 경로 확인만, API 없이)
 

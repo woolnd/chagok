@@ -23,6 +23,7 @@ from chagok.store import ROOT
 MODEL = "claude-haiku-5-5"  # 생성 모델. "claude-"로 시작하면 Claude, 아니면 자체 모델(vLLM에 띄운 모델 이름) (#66)
 FALLBACK_MODEL = "claude-haiku-5-5"  # 자체 모델이 실패하면 쓰는 대체 경로
 MAX_TOKENS = 16000
+VLLM_MAX_TOKENS = 2000  # 자체 모델 출력 한도. 서버 --max-model-len 8192 = 입력 + 출력이라 작게, 문제 하나는 수백 토큰 (#68)
 EXAMPLES = ROOT / "eval" / "review_examples.md"
 USE_EXAMPLES = True  # 승인 문제 예시를 보여 줄지 (#54: 예시를 보고 질문 모양·범위를 맞추게, 기획서 원칙 4)
 
@@ -80,7 +81,9 @@ class Question(BaseModel):
     points: list[str]  # 채점 포인트
 
 
-def ask_claude(client: anthropic.Anthropic, model: str, system, user: str, output_format, what: str):
+def ask_claude(
+    client: anthropic.Anthropic, model: str, system, user: str, output_format, what: str
+):
     """Claude에 한 번 묻고 출력 형식대로 받는다. 거절·길이 초과면 멈춘다."""
     response = client.messages.parse(
         model=model,
@@ -106,18 +109,36 @@ def ask_model(client, system, user: str, output_format, what: str):
     if MODEL.startswith("claude-"):
         return ask_claude(client, MODEL, system, user, output_format, what)
     try:
-        text = system if isinstance(system, str) else "".join(block["text"] for block in system)
-        vllm = openai.OpenAI(base_url=os.environ["VLLM_BASE_URL"], api_key="EMPTY")  # vLLM은 키 검사 안 함
+        text = (
+            system
+            if isinstance(system, str)
+            else "".join(block["text"] for block in system)
+        )
+        vllm = openai.OpenAI(
+            base_url=os.environ["VLLM_BASE_URL"], api_key=os.environ["VLLM_API_KEY"]
+        )  # vLLM은 키 검사 안 함
         completion = vllm.chat.completions.parse(
             model=MODEL,
-            max_tokens=MAX_TOKENS,
-            messages=[{"role": "system", "content": text}, {"role": "user", "content": user}],
+            max_tokens=VLLM_MAX_TOKENS,
+            messages=[
+                {"role": "system", "content": text},
+                {"role": "user", "content": user},
+            ],
             response_format=output_format,
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},  # Qwen 생각 모드 끄기, 다른 모델은 무시 (#68)
         )
         choice = completion.choices[0]
         if choice.finish_reason == "length" or choice.message.parsed is None:
             raise RuntimeError(f"{what} 실패 ({choice.finish_reason})")
-        client.calls.append((MODEL, completion.usage.prompt_tokens, completion.usage.completion_tokens, 0, 0))
+        client.calls.append(
+            (
+                MODEL,
+                completion.usage.prompt_tokens,
+                completion.usage.completion_tokens,
+                0,
+                0,
+            )
+        )
         return choice.message.parsed
     except Exception as e:
         print(f"[대체] {what}: {e} → {FALLBACK_MODEL}", flush=True)
@@ -165,19 +186,29 @@ def generate(
             f'채점 포인트: {" / ".join(e["points"])}\n</example>'
             for i, e in enumerate(examples, 1)
         )
-        system = [{"type": "text", "text": f"{SYSTEM}\n\n{tag('examples', shown)}", "cache_control": {"type": "ephemeral"}}]
+        system = [
+            {
+                "type": "text",
+                "text": f"{SYSTEM}\n\n{tag('examples', shown)}",
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
         same = [str(i) for i, e in enumerate(examples, 1) if e["concept"] == concept]
         if same:
             user += (
                 f"예시 {', '.join(same)}번은 지금 만드는 개념과 같은 개념이다. "
                 "그 예시의 질문·내용은 가져오지 말고, 아래 노트 조각으로 새로 만든다.\n\n"
             )
-    user += tag("note_chunks", format_chunks(chunks)) + f'\n\n위 노트 조각만 근거로 "{concept}" 문제를 하나 만들어라.'
+    user += (
+        tag("note_chunks", format_chunks(chunks))
+        + f'\n\n위 노트 조각만 근거로 "{concept}" 문제를 하나 만들어라.'
+    )
     if feedback:
         user += "\n\n" + tag("feedback", feedback) + "\n위 이유를 고쳐서 다시 만들어라."
     if avoid:
         user += (
-            "\n\n" + tag("previous_questions", "\n".join(f"- {q}" for q in avoid))
+            "\n\n"
+            + tag("previous_questions", "\n".join(f"- {q}" for q in avoid))
             + "\n위 질문들과 같은 내용을 묻지 말고, 이 개념만의 다른 점을 묻는 문제를 만들어라."
         )
     return ask_model(client, system, user, Question, f"{concept}: 생성")
@@ -188,14 +219,25 @@ if __name__ == "__main__":
     from types import SimpleNamespace
 
     sent = {}
-    fake = SimpleNamespace(messages=SimpleNamespace(parse=lambda **kw: sent.update(kw) or SimpleNamespace(
-        stop_reason="end_turn", parsed_output=Question(question="Q", answer="A", points=["p"]))))
+    fake = SimpleNamespace(
+        messages=SimpleNamespace(
+            parse=lambda **kw: sent.update(kw)
+            or SimpleNamespace(
+                stop_reason="end_turn",
+                parsed_output=Question(question="Q", answer="A", points=["p"]),
+            )
+        )
+    )
     examples = load_examples()
     generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake)
     text, user = sent["system"][0]["text"], sent["messages"][0]["content"]
     assert text.count("<example index=") == len(examples) and "['" not in text
     same = [i for i, e in enumerate(examples, 1) if e["concept"] == "퍼셉트론"]
-    assert same and all(f'<example index="{i}">\n개념: 퍼셉트론\n' in text for i in same) and f"예시 {same[0]}" in user
+    assert (
+        same
+        and all(f'<example index="{i}">\n개념: 퍼셉트론\n' in text for i in same)
+        and f"예시 {same[0]}" in user
+    )
     print(f"승인 예시 {len(examples)}개")
 
     # 자체 모델 경로 (서버 없이, 가짜 openai): system이 글자로 펴지는지, 토큰이 기록되는지 (#66)
@@ -203,15 +245,28 @@ if __name__ == "__main__":
     vllm_sent = {}
     usage = SimpleNamespace(prompt_tokens=100, completion_tokens=20)
     message = SimpleNamespace(parsed=Question(question="Q", answer="A", points=["p"]))
-    completion = SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=message)], usage=usage)
-    openai.OpenAI = lambda **kw: SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
-        parse=lambda **kw: vllm_sent.update(kw) or completion)))
+    completion = SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason="stop", message=message)], usage=usage
+    )
+    openai.OpenAI = lambda **kw: SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(
+                parse=lambda **kw: vllm_sent.update(kw) or completion
+            )
+        )
+    )
     os.environ.setdefault("VLLM_BASE_URL", "http://fake")
+    os.environ.setdefault("VLLM_API_KEY", "fake-key")
     fake.calls = []
     generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake)
     system_text = vllm_sent["messages"][0]["content"]
-    assert isinstance(system_text, str) and system_text.count("<example index=") == len(examples)
-    assert vllm_sent["model"] == "fake-vllm" and fake.calls == [("fake-vllm", 100, 20, 0, 0)]
+    assert isinstance(system_text, str) and system_text.count("<example index=") == len(
+        examples
+    )
+    assert vllm_sent["model"] == "fake-vllm" and fake.calls == [
+        ("fake-vllm", 100, 20, 0, 0)
+    ]
+    assert vllm_sent["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}  # 생각 끄기 (#68)
 
     # 대체 경로: 자체 모델이 터지면 Claude로, Claude엔 캐시 블록 그대로
     def down(**kw):
@@ -220,5 +275,7 @@ if __name__ == "__main__":
     openai.OpenAI = down
     sent.clear()
     generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake)
-    assert sent["model"] == FALLBACK_MODEL and sent["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert sent["model"] == FALLBACK_MODEL and sent["system"][0]["cache_control"] == {
+        "type": "ephemeral"
+    }
     print("OK")
