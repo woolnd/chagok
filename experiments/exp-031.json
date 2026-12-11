@@ -1,0 +1,14 @@
+{
+  "name": "exp-031",
+  "changed": "수식 검사에 LaTeX·한 글자 함수 표기 추가 (#70 ①, grade.FORMULA). 생성 Claude Haiku 5.5, 저장 입력 inputs-v1, 나머지 exp-027과 같음",
+  "gen_model": "claude-haiku-5-5",
+  "check_model": "claude-haiku-5-5",
+  "retrieve_model": "claude-haiku-5-5",
+  "grade_model": "claude-haiku-5-5",
+  "top_k": 10,
+  "rerank_keep": 3,
+  "ef_search": 64,
+  "wiki_on": true,
+  "workers": 4,
+  "inputs": "eval/inputs-v1.json"
+}

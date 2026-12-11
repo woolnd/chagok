@@ -82,6 +82,7 @@ RRF: 두 순위를 등수로 합침 → 상위 10개 조각
   - 서버는 `colab/vllm_serve.ipynb` (Colab L4, vLLM 0.35.0, bf16, 터널은 cloudflared, 막히면 ngrok). 모델을 바꿀 땐 `pkill -f "vllm serve"` → GPU 0 MiB 확인 → 셀 2를 한 번만
   - L4 24GB에 맞춘 모델별 옵션: Qwen3.5-9B는 이미지 끔·`--gpu-memory-utilization 0.95`·`--max-num-seqs 16`, Gemma 4 E4B는 글자만(`Gemma4ForCausalLM`)·0.95·16·`--max-model-len 6144`·`--enforce-eager`
   - 자체 모델 출력 한도는 2000 토큰(`VLLM_MAX_TOKENS`, 서버 길이 = 입력 + 출력), Qwen 생각 모드는 끔
+  - 작은 모델은 "이러면 반려"(`<criteria>`)를 쓰는 법으로 잘 못 바꿔서, 생성 지시문 `<output>`에 쓰는 법을 직접 적음: 질문은 한 가지만, 답안은 수식·기호 없이 말로 (#70, 공통 기준 `CRITERIA`는 그대로)
 
 - 개념 몇 개로 만들어 보기는 실험의 `--limit`으로 (`python -m chagok.generate`는 예시 꺼내기·자체 모델 경로·대체 경로 확인만, API 없이)
 
@@ -218,7 +219,7 @@ Neon DB → 승인 + 아직 안 보낸 문제 중 랜덤으로 하나 → HTML �
 
 ```
 문제 (질문, 모범 답안, 채점 포인트)
-  → 질문·답안에 수식 기호가 있으면 API 없이 반려 (FORMULA: 아래첨자, = ←, ‖ ∂ ∑, 그리스 문자, W_Q)
+  → 질문·답안에 수식 기호가 있으면 API 없이 반려 (FORMULA: 아래첨자, = ←, ‖ ∂ ∑, 그리스 문자, W_Q, LaTeX `$…$`·`\Delta`, `F(x)` 같은 한 글자 함수 표기. `ReLU(x)`처럼 긴 이름은 안 잡음)
   → 내 판정 예시 13개 + 위키 핵심 포인트 + 출처 노트 조각 + 같은 조각으로 만든 지난 질문
   → 채점 AI → 이유 (글) → 판정 (승인 / 반려) → 확신도
 ```

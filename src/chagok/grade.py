@@ -53,8 +53,9 @@ USE_SHOTS = True
 SHOT_IDS = ["r18", "r08", "r49", "r13", "r48", "r34", "r44", "r05", "r46", "r42", "r20", "r23", "r35"]
 
 # 수식 기호: 아래첨자, 등호·화살표, 노름·미분·합, 그리스 문자, W_Q 같은 밑줄 첨자. 내가 늘 반려해서 API 없이 코드로 반려
+# + LaTeX($...$, \Delta)·F(x) 같은 한 글자 함수 표기 (#70: #68 Gemma가 씀). ReLU(x)처럼 이름이 긴 함수는 안 잡음
 # 평가셋 55건: 반려 20건 잡음, 승인 잘못 잡음 0
-FORMULA = re.compile(r"[=←‖∂∑Σ√]|[₀-ₜ]|[α-ωΑ-Ω]|\b\w_\w")
+FORMULA = re.compile(r"[=←‖∂∑Σ√]|[₀-ₜ]|[α-ωΑ-Ω]|\b\w_\w|\$[^$]+\$|\\[A-Za-z]+|(?<![A-Za-z])[A-Za-z]\([A-Za-z]\)")
 
 
 class Grade(BaseModel):
@@ -174,6 +175,8 @@ if __name__ == "__main__":
     assert (r["approve"], r["my_rate"], r["ai_rate"], r["approve_hit"], r["reject_hit"]) == (0.75, 0.5, 0.25, (1, 2), (2, 2)), r
     assert FORMULA.search("hₜ = tanh(cₜ)") and FORMULA.search("W_Q로 곱한다")
     assert not FORMULA.search("기울기가 0이 되어 학습이 멈춘다")
+    assert all(FORMULA.search(t) for t in ["$\\Delta W$로 바꾼다", "$W$와 $B$", "\\frac 꼴", "잔차 함수 F(x)를 배운다"])  # #68 Gemma 반려
+    assert not any(FORMULA.search(t) for t in ["ReLU(x)를 쓴다", "(A) 방식", "softmax(z) 출력", "GPU(L4)"])
 
     # 2. 내가 판정한 문제를 채점 AI에 (지난 질문 = DB에서 같은 조각으로 만든 승인·대기 질문, 지금 문제는 빼고)
     chunks, _, _ = load_store()
