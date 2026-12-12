@@ -1,12 +1,12 @@
-"""근거 루프: 만든 문제를 검사 AI가 근거·명확함으로 판정하고, 탈락이면 다시 만든다.
+"""근거 루프: 만든 문제를 검사 AI가 근거·형식으로 판정하고, 탈락이면 다시 만든다.
 
 흐름
-    문제 + 조각 묶음 → check (문장마다 근거 있나 + 명확한가) → Verdict.passed → 탈락이면 feedback을 generate에 넘겨 다시
+    문제 + 조각 묶음 → check (문장마다 근거 있나 + 형식을 노트가 뒷받침하나) → Verdict.passed → 탈락이면 feedback을 generate에 넘겨 다시
     다시 만들기 루프는 graph의 generate·check 노드 (최대 MAX_RETRIES번, 계속 실패하면 버림)
 
 규칙 (기획서 처음 값)
-    - 기준 2개만, 통과/탈락: 근거(모범 답안 문장마다 노트에 있나), 명확함(무엇을 답할지 분명한가)
-    - 검사 AI는 생성 AI와 다른 지시문. 난이도·채점 포인트는 검사하지 않는다
+    - 기준 2개만, 통과/탈락: 근거(모범 답안 문장마다 노트에 있나), 형식(고른 형식이 묻는 것이 노트에 있나)
+    - 검사 AI는 생성 AI와 다른 지시문. 채점 포인트는 검사하지 않는다
 """
 
 import anthropic
@@ -19,24 +19,18 @@ from chagok.grade import FORMULA
 CHECK_MODEL = "claude-haiku-5-5"
 MAX_RETRIES = 2  # 처음 1번 + 다시 만들기 2번 = 최대 3번 생성
 
-# 검사 지시문: 근거·분명함 두 기준만 (기획서). 생성 지시문(SYSTEM)과 따로 둔다 (#54)
+# 검사 지시문: 근거·형식 두 기준만. 생성 지시문(SYSTEM)과 따로 둔다 (#54)
 CHECK_SYSTEM = f"""<role>
-너는 복습 문제를 검사하는 검사자다. 문제는 고치지 않고, 두 기준으로만 통과와 탈락을 판정한다.
+복습 문제를 근거와 형식 두 가지로만 검사한다. 문제는 고치지 않는다.
 </role>
 
-<context>
-{READER}
-탈락한 문제는 네가 쓴 이유를 받아 다시 만들어진다.
-</context>
-
 <criteria>
-아래 두 기준 중 하나라도 반려에 해당하면 탈락이다.
-{criteria("근거", "분명함")}
+{criteria("근거", "형식")}
 </criteria>
 
 <output>
-1. 문장마다 근거가 된 노트 원문을 먼저 그대로 인용하고(찾을 수 없으면 "없음"), 그다음 판정한다.
-2. 분명함이 탈락이면 무엇이 애매한지 한 줄로 쓴다.
+1. 답안 문장마다 노트에서 찾은 문장을 그대로 옮긴다. 없으면 "없음".
+2. 형식이 탈락이면 왜 탈락인지 한 줄로 쓴다. (예: 노트에 동작 순서가 없음)
 </output>"""
 
 
@@ -52,8 +46,8 @@ class Verdict(BaseModel):
     """검사 결과. 근거는 문장마다 판정하고, 하나라도 근거 없음이면 근거 탈락."""
 
     sentences: list[SentenceCheck]
-    clear: bool  # 분명함 통과인가
-    clear_reason: str  # 분명함 탈락 이유 (통과면 빈 문자열)
+    clear: bool  # 형식 통과인가
+    clear_reason: str  # 형식 탈락 이유 (통과면 빈 문자열)
     formula: SkipJsonSchema[bool] = False  # 코드가 채움 (AI 출력 칸 아님): 질문·답안에 수식 기호 (grade.FORMULA)
 
     @property
@@ -63,7 +57,7 @@ class Verdict(BaseModel):
 
     @property
     def passed(self) -> bool:
-        """근거·분명함 둘 다 통과, 수식 없음."""
+        """근거·형식 둘 다 통과, 수식 없음."""
         return self.clear and self.grounded and not self.formula
 
 
@@ -82,9 +76,9 @@ def feedback(verdict: Verdict) -> str:
     """탈락 이유 → 다시 만들 때 생성 AI에게 줄 글. 예: 근거 없음: "1969년 …" -> 노트에 없는 내용"""
     lines = [f'근거 없음: "{s.sentence}" -> 노트에 없는 내용' for s in verdict.sentences if not s.grounded]
     if not verdict.clear:
-        lines.append(f"분명함 탈락: {verdict.clear_reason}")
+        lines.append(f"형식 탈락: {verdict.clear_reason}")
     if verdict.formula:
-        lines.append("난이도 탈락: 수식·기호(θ 같은 그리스 문자 포함)가 있음 -> 말로 바꿔 쓴다")
+        lines.append("수식 탈락: 수식·기호(θ 같은 그리스 문자 포함)가 있음 -> 말로 바꿔 쓴다")
     return "\n".join(lines)
 
 
