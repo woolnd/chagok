@@ -1,7 +1,7 @@
 """채점 AI: 내 주말 검토를 흉내 내 승인할지 반려할지 추정한다 (추정 승인율 = 북극성 지표 추정).
 
 흐름
-    문제 + 출처 조각 + 같은 조각의 지난 질문 + 위키 핵심 포인트 + 내 판정 예시 → grade → Grade (이유, 판정, 확신도)
+    문제 + 출처 조각 + 같은 조각의 지난 질문 + 위키 핵심 포인트 + 내 판정 예시 → grade → Grade (이유, 판정)
     평가 (__main__): 내가 판정한 문제(load_labeled)를 채점해 일치율 (agreement)
 
 규칙 (기획서)
@@ -25,27 +25,25 @@ GRADE_MODEL = "claude-haiku-5-5"
 REASONS = ["형식", "근거", "맞춤", "중복", "기타"]
 
 GRADE_SYSTEM = f"""<role>
-너는 복습 문제를 대신 검토하는 채점자다. 그 사람이 고치지 않고 바로 승인할 문제인지 판정한다.
+복습 문제를 검토해서 승인할지 반려할지 정한다.
 </role>
 
 <context>
 {READER}
-질문은 정해진 형식(설명·이유·동작·차이) 중 하나다.
 </context>
 
 <criteria>
-아래 기준 중 하나라도 반려에 해당하면 반려, 아니면 승인한다.
+하나라도 어기면 반려.
 {criteria()}
 </criteria>
 
 <output>
-1. 이유: 반려할 기준이 있으면 어떤 기준인지와 형식이나 답안의 어느 부분인지 한두 문장으로 쓴다. 없으면 "반려할 기준 없음"이라고 쓴다.
-2. 판정: 승인 또는 반려를 쓴다.
-3. 확신도: 0~1로 쓴다. 기준에 분명히 해당하거나 분명히 해당하지 않으면 0.8 이상, 해석이 갈리면 0.6 이하다.
+1. 이유: 어긴 기준과 어느 부분인지 한 문장. 없으면 "반려할 기준 없음".
+2. 판정: 승인 또는 반려.
 </output>
 
 <notes>
-<examples>와 같은 기준으로 판정한다. 예시의 문제와 비슷한지가 아니라, 같은 기준을 적용했는지를 따른다.
+<examples>와 같은 기준으로 판정한다.
 </notes>"""
 
 # 판정 예시 (eval/review_examples.md id): 승인 셋 + 반려 예시 (중복은 평가셋에서 지난 질문을 못 봐서 뺌)
@@ -80,15 +78,14 @@ class Grade(BaseModel):
 
     reason: str  # 이유를 먼저 쓰고 그걸 보고 판정하게 (Jev는 주지 않는 칸)
     decision: Literal["승인", "반려"]
-    confidence: float  # 0~1. 낮으면 "애매한 문제" → 나에게 보낼 후보
 
 
 def load_labeled(path: Path) -> list[dict]:
     """eval/review_examples.md의 "## rNN · 개념" 블록마다 내 판정. 생성 예시(승인만)와 채점 평가가 같이 쓴다.
 
-    출력: [{"id", "concept", "question", "answer", "points", "sources", "label", "note", "grounded", "clear"}, ...]
+    출력: [{"id", "concept", "question", "answer", "points", "sources", "label", "note", "grounded", "form_ok"}, ...]
     - sources: "; "로 나눔. "5. 소제목"처럼 # 없는 건 앞 출처의 "파일#제목"을 붙임
-    - label: "승인", 아니면 반려 사유 앞의 REASONS 이름 → 없으면 근거 탈락 "근거", 명확함 탈락 "형식" → "기타"
+    - label: "승인", 아니면 반려 사유 앞의 REASONS 이름 → 없으면 근거 탈락 "근거", 형식 탈락 "형식" → "기타"
     - 주말 검토 기록(DB)은 읽지 않는다. 평가셋을 고정하려고, 넣고 싶은 검토는 이 파일로 옮긴다
     """
 
@@ -102,17 +99,17 @@ def load_labeled(path: Path) -> list[dict]:
     ]:  # 맨 위 안내문은 빠짐
         sources = get(block, "출처").split("; ")
         head = sources[0].split(" > ")[0]
-        reason, grounded, clear = (
+        reason, grounded, form_ok = (
             get(block, "반려 사유"),
             get(block, "근거"),
-            get(block, "명확함"),
+            get(block, "형식"),
         )
         if get(block, "판정") == "승인":
             label = "승인"
         else:
             label = next((d for d in REASONS if reason.startswith(d)), None)
             label = label or (
-                "근거" if grounded == "탈락" else "형식" if clear == "탈락" else "기타"
+                "근거" if grounded == "탈락" else "형식" if form_ok == "탈락" else "기타"
             )
         items.append(
             {
@@ -126,8 +123,8 @@ def load_labeled(path: Path) -> list[dict]:
                 "label": label,
                 "id": block.partition(" · ")[0],
                 "note": reason,  # 반려 사유 원문 (판정 예시에 그대로 보여 줌)
-                "grounded": grounded == "통과",  # 내 근거·명확함 판정 (check 일치율)
-                "clear": clear == "통과",
+                "grounded": grounded == "통과",  # 내 근거·형식 판정 (check 일치율)
+                "form_ok": form_ok == "통과",
             }
         )
     return items
@@ -148,7 +145,7 @@ def grade(
     - ponytail: Jev와 비교할 때는 같은 모양(Grade를 돌려줌)의 grade_jev를 하나 더 만든다
     """
     if FORMULA.search(item["question"]) or FORMULA.search(item["answer"]):
-        return Grade(reason="수식 (코드 검사)", decision="반려", confidence=1.0)
+        return Grade(reason="수식 (코드 검사)", decision="반려")
 
     shots = [
         it
@@ -193,7 +190,7 @@ def agreement(items: list[dict], grades: list[Grade]) -> dict:
     """내 판정(item["label"])과 채점 AI 판정 비교.
 
     출력: {"approve": 승인/반려 일치율, "my_rate": 내 승인율, "ai_rate": 추정 승인율,
-          "misses": [(개념, 내 판정, AI 판정, 확신도, AI 이유), ...],
+          "misses": [(개념, 내 판정, AI 판정, AI 이유), ...],
           "approve_hit": (AI도 승인, 내가 승인), "reject_hit": (AI도 반려, 내가 반려)}
     승인이 적어(13/55) 무조건 반려해도 일치 0.76 → 승인·반려 맞힘을 따로 본다
     """
@@ -202,7 +199,7 @@ def agreement(items: list[dict], grades: list[Grade]) -> dict:
     mine = [it["label"] == "승인" for it, _ in pairs]
     ai = [g.decision == "승인" for _, g in pairs]
     misses = [
-        (it["concept"], it["label"], g.decision, g.confidence, g.reason)
+        (it["concept"], it["label"], g.decision, g.reason)
         for (it, g), m, a in zip(pairs, mine, ai)
         if m != a
     ]
@@ -226,7 +223,7 @@ if __name__ == "__main__":
 
     # 1. API 없이: 일치율 계산, 수식 검사
     fake = [
-        Grade(decision=d, confidence=0.8, reason="")
+        Grade(decision=d, reason="")
         for d in ["승인", "반려", "반려", "반려"]
     ]
     r = agreement(
@@ -291,19 +288,5 @@ if __name__ == "__main__":
         f"승인 맞힘 {r['approve_hit'][0]}/{r['approve_hit'][1]}  반려 맞힘 {r['reject_hit'][0]}/{r['reject_hit'][1]}"
     )
     print(f"내 승인율 {r['my_rate']:.2f}  추정 승인율 {r['ai_rate']:.2f}")
-    right = [
-        g.confidence
-        for it, g in zip(items, grades)
-        if (it["label"] == "승인") == (g.decision == "승인")
-    ]
-    wrong = [
-        g.confidence
-        for it, g in zip(items, grades)
-        if (it["label"] == "승인") != (g.decision == "승인")
-    ]
-    if right and wrong:
-        print(
-            f"확신도 평균: 맞힌 것 {sum(right) / len(right):.2f}, 틀린 것 {sum(wrong) / len(wrong):.2f}"
-        )
-    for concept, mine, ai, conf, reason in r["misses"]:
-        print(f"  {concept}: 나 {mine} / AI {ai} ({conf:.2f}) {reason}")
+    for concept, mine, ai, reason in r["misses"]:
+        print(f"  {concept}: 나 {mine} / AI {ai} {reason}")

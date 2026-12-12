@@ -1,11 +1,12 @@
 """근거 루프: 만든 문제를 검사 AI가 근거·형식으로 판정하고, 탈락이면 다시 만든다.
 
 흐름
-    문제 + 조각 묶음 → check (문장마다 근거 있나 + 형식을 노트가 뒷받침하나) → Verdict.passed → 탈락이면 feedback을 generate에 넘겨 다시
+    문제 + 조각 묶음 → check (코드: 수식·비교 개념 / AI: 문장마다 근거 있나 + 형식에 답할 내용이 노트에 있나)
+      → Verdict.passed → 탈락이면 feedback을 generate에 넘겨 다시
     다시 만들기 루프는 graph의 generate·check 노드 (최대 MAX_RETRIES번, 계속 실패하면 버림)
 
 규칙 (기획서 처음 값)
-    - 기준 2개만, 통과/탈락: 근거(모범 답안 문장마다 노트에 있나), 형식(고른 형식이 묻는 것이 노트에 있나)
+    - 기준 2개만, 통과/탈락: 근거(모범 답안 문장마다 노트에 있나), 형식(고른 형식에 답할 내용이 노트에 있나)
     - 검사 AI는 생성 AI와 다른 지시문. 채점 포인트는 검사하지 않는다
 """
 
@@ -13,7 +14,7 @@ import anthropic
 from pydantic import BaseModel
 from pydantic.json_schema import SkipJsonSchema
 
-from chagok.generate import READER, Question, ask_claude, criteria, format_chunks, tag
+from chagok.generate import Question, ask_claude, criteria, format_chunks, tag
 from chagok.grade import FORMULA
 
 CHECK_MODEL = "claude-haiku-5-5"
@@ -46,9 +47,9 @@ class Verdict(BaseModel):
     """검사 결과. 근거는 문장마다 판정하고, 하나라도 근거 없음이면 근거 탈락."""
 
     sentences: list[SentenceCheck]
-    clear: bool  # 형식 통과인가
-    clear_reason: str  # 형식 탈락 이유 (통과면 빈 문자열)
-    formula: SkipJsonSchema[bool] = False  # 코드가 채움 (AI 출력 칸 아님): 질문·답안에 수식 기호 (grade.FORMULA)
+    form_ok: bool  # 형식 통과인가
+    form_reason: str  # 형식 탈락 이유 (통과면 빈 문자열)
+    code: SkipJsonSchema[str] = ""  # 코드 검사 탈락 이유 (AI 출력 칸 아님): 수식 기호, 목록에 없는 비교 개념
 
     @property
     def grounded(self) -> bool:
@@ -57,17 +58,21 @@ class Verdict(BaseModel):
 
     @property
     def passed(self) -> bool:
-        """근거·형식 둘 다 통과, 수식 없음."""
-        return self.clear and self.grounded and not self.formula
+        """근거·형식 둘 다 통과, 코드 검사 통과."""
+        return self.form_ok and self.grounded and not self.code
 
 
-def check(question: Question, chunks: list[dict], client: anthropic.Anthropic) -> Verdict:
+def check(question: Question, chunks: list[dict], client: anthropic.Anthropic, concepts: list[str] | None = None) -> Verdict:
     """문제 + 조각 → 검사 AI → Verdict. 채점 포인트는 넣지 않는다 (검사 대상이 아님).
 
-    수식 기호가 있으면 AI 없이 탈락 → 말로 바꿔 다시 만든다 (채점·내 검토에서 늘 반려라서. 예: 임계값(θ))
+    코드 검사에 걸리면 AI 없이 탈락 → 이유를 받아 다시 만든다
+    - 수식 기호 (채점·내 검토에서 늘 반려라서. 예: 임계값(θ))
+    - 차이 형식인데 비교 개념이 concepts(generate에 준 후보)에 없음. concepts가 None이면 안 봄 (평가셋 일치율)
     """
     if FORMULA.search(question.question) or FORMULA.search(question.answer):
-        return Verdict(sentences=[], clear=True, clear_reason="", formula=True)
+        return Verdict(sentences=[], form_ok=True, form_reason="", code="수식 탈락: 수식·기호(θ 같은 그리스 문자 포함)가 있음 -> 말로 바꿔 쓴다")
+    if concepts is not None and question.form == "차이" and question.other not in concepts:
+        return Verdict(sentences=[], form_ok=True, form_reason="", code=f'비교 개념 탈락: "{question.other}"는 <concepts>에 없음 -> <concepts>에서 고르거나 다른 형식')
     user = "\n\n".join([tag("note_chunks", format_chunks(chunks)), tag("question", question.question), tag("answer", question.answer)])
     return ask_claude(client, CHECK_MODEL, CHECK_SYSTEM, user, Verdict, f"검사: {question.question}")
 
@@ -75,15 +80,15 @@ def check(question: Question, chunks: list[dict], client: anthropic.Anthropic) -
 def feedback(verdict: Verdict) -> str:
     """탈락 이유 → 다시 만들 때 생성 AI에게 줄 글. 예: 근거 없음: "1969년 …" -> 노트에 없는 내용"""
     lines = [f'근거 없음: "{s.sentence}" -> 노트에 없는 내용' for s in verdict.sentences if not s.grounded]
-    if not verdict.clear:
-        lines.append(f"형식 탈락: {verdict.clear_reason}")
-    if verdict.formula:
-        lines.append("수식 탈락: 수식·기호(θ 같은 그리스 문자 포함)가 있음 -> 말로 바꿔 쓴다")
+    if not verdict.form_ok:
+        lines.append(f"형식 탈락: {verdict.form_reason}")
+    if verdict.code:
+        lines.append(verdict.code)
     return "\n".join(lines)
 
 
 if __name__ == "__main__":
-    # 내 판정과 맞는지: eval/review_examples.md 50개를 검사 AI에 돌려 근거·명확함 일치율
+    # 내 판정과 맞는지: eval/review_examples.md를 검사 AI에 돌려 근거·형식 일치율
     # 실행: uv run --env-file .env python -m chagok.check
     from chagok.generate import EXAMPLES
     from chagok.grade import load_labeled
@@ -93,36 +98,40 @@ if __name__ == "__main__":
     # 판정·feedback은 API 없이 먼저 확인
     ok = SentenceCheck(sentence="가", grounded=True, quote="가")
     bad = SentenceCheck(sentence="1969년", grounded=False, quote="")
-    assert Verdict(sentences=[ok, ok], clear=True, clear_reason="").passed
-    assert not Verdict(sentences=[ok, bad], clear=True, clear_reason="").passed
-    assert not Verdict(sentences=[ok], clear=False, clear_reason="애매함").passed
-    assert feedback(Verdict(sentences=[ok, bad], clear=False, clear_reason="애매함")).count("\n") == 1
+    assert Verdict(sentences=[ok, ok], form_ok=True, form_reason="").passed
+    assert not Verdict(sentences=[ok, bad], form_ok=True, form_reason="").passed
+    assert not Verdict(sentences=[ok], form_ok=False, form_reason="노트에 동작 순서가 없음").passed
+    assert feedback(Verdict(sentences=[ok, bad], form_ok=False, form_reason="노트에 동작 순서가 없음")).count("\n") == 1
+    # 코드 검사: 목록에 없는 비교 개념은 AI 없이 탈락 (client=None이라 AI를 부르면 터짐)
+    diff = Question(form="차이", other="GRU", answer="가", points=[], question="LSTM과 GRU의 차이점을 설명해줘")
+    assert "비교 개념 탈락" in feedback(check(diff, [], None, concepts=["RNN"]))
+    assert "수식 탈락" in feedback(check(diff.model_copy(update={"answer": "hₜ = tanh(cₜ)"}), [], None))
 
     chunks, _, _ = load_store()
     client = anthropic.Anthropic()
 
-    # 1. 예시 50개: 출처 → 조각, 내 근거·명확함 판정과 비교
+    # 1. 예시: 출처 → 조각, 내 근거·형식 판정과 비교
     items = load_labeled(EXAMPLES)
-    same = {"근거": 0, "명확함": 0}
+    same = {"근거": 0, "형식": 0}
     misses = []
     for it in items:
         rid = it["id"]
         found = [ch for ch in chunks if same_chunk(ch["id"], it["sources"])]
         assert found, (rid, it["sources"])
 
-        q = Question(question=it["question"], answer=it["answer"], points=[])
+        q = Question(form="설명", other="", question=it["question"], answer=it["answer"], points=[])  # 형식·비교 개념은 코드 검사만 써서 아무 값
         v = check(q, found, client)
-        mine = {"근거": it["grounded"], "명확함": it["clear"]}
-        ai = {"근거": v.grounded, "명확함": v.clear}
+        mine = {"근거": it["grounded"], "형식": it["form_ok"]}
+        ai = {"근거": v.grounded, "형식": v.form_ok}
         for k in same:
             if mine[k] == ai[k]:
                 same[k] += 1
             else:
-                why = [s.sentence for s in v.sentences if not s.grounded] if k == "근거" else [v.clear_reason]
+                why = [s.sentence for s in v.sentences if not s.grounded] if k == "근거" else [v.form_reason or v.code]
                 misses.append(f"  {rid} {k}: 나 {'통과' if mine[k] else '탈락'} / AI {'통과' if ai[k] else '탈락'} {why}")
 
     n = len(items)
-    print(f"예시 {n}개 · 내 판정과 일치: 근거 {same['근거']}/{n}, 명확함 {same['명확함']}/{n}")
+    print(f"예시 {n}개 · 내 판정과 일치: 근거 {same['근거']}/{n}, 형식 {same['형식']}/{n}")
     print("\n".join(misses) or "  다른 판정 없음")
 
     print("OK")

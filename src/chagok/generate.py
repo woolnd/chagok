@@ -1,7 +1,7 @@
-"""문제 생성: 이름표 개념과 조각 묶음으로 복습 문제 하나(질문·모범 답안·채점 포인트)를 만든다.
+"""문제 생성: 이름표 개념과 조각 묶음으로 복습 문제 하나(형식·모범 답안·채점 포인트)를 만든다. 질문 문장은 형식 템플릿으로.
 
 흐름
-    개념 + 조각 묶음 (+ 위키 페이지, 탈락 이유, 같은 조각의 지난 질문) → generate → Question
+    개념 + 조각 묶음 (+ 비교 개념 후보, 위키 페이지, 탈락 이유, 같은 조각의 지난 질문) → generate → Question
 
 규칙 (기획서 처음 값)
     - 생성 모델: Claude Haiku 5.5. 문제의 근거는 항상 노트 원문(조각)
@@ -12,11 +12,15 @@
 """
 
 import os
+import re
 from pathlib import Path
 
 import anthropic
 import openai
+from typing import Literal
+
 from pydantic import BaseModel
+from pydantic.json_schema import SkipJsonSchema
 
 from chagok.store import ROOT
 
@@ -25,12 +29,12 @@ FALLBACK_MODEL = "claude-haiku-5-5"  # 자체 모델이 실패하면 쓰는 대�
 MAX_TOKENS = 16000
 VLLM_MAX_TOKENS = 2000  # 자체 모델 출력 한도. 서버 --max-model-len 8192 = 입력 + 출력이라 작게, 문제 하나는 수백 토큰 (#68)
 EXAMPLES = ROOT / "eval" / "review_examples.md"
-USE_EXAMPLES = True  # 승인 문제 예시를 보여 줄지 (#54: 예시를 보고 질문 모양·범위를 맞추게, 기획서 원칙 4)
+USE_EXAMPLES = True  # 승인 문제 예시를 보여 줄지 (기획서 원칙 4)
 
-# 공통: 받는 사람 문장과 반려 기준. 생성·검사·채점(·평가셋 안내문)이 같은 글을 쓴다 (이름 = grade.REASONS)
+# 공통: 받는 사람 문장과 반려 기준. 생성·검사·채점이 같은 글을 쓴다 (이름 = grade.REASONS)
 READER = "받는 사람은 출근길에 메일로 문제를 받고, 노트 없이 1분 안에 말로 답한다."
 
-# 질문 형식 4개 (#72): 이름 → (질문 템플릿, 노트에 있어야 하는 것). 질문 문장은 AI가 아니라 템플릿으로 만든다
+# 질문 형식 4개 (#72): 이름 → (질문 템플릿, 노트에 있어야 할 것). AI는 형식만 고르고 질문 문장은 템플릿으로
 FORMS = {
     "설명": ("{a}에 대해 설명해줘", "뜻"),
     "이유": ("{a}는 왜 필요한지 설명해줘", "왜 필요한지"),
@@ -84,11 +88,35 @@ SYSTEM = f"""<role>
 
 
 class Question(BaseModel):
-    """만든 문제 하나. 세 칸 모두 반드시 채워짐 (출력 형식으로 강제)."""
+    """만든 문제 하나. AI 칸은 모두 반드시 채워짐 (출력 형식으로 강제)."""
 
-    question: str  # 질문
+    form: Literal["설명", "이유", "동작", "차이"]  # 질문 형식 (FORMS)
+    other: str  # 비교 개념: 차이일 때만, 아니면 ""
     answer: str  # 모범 답안
     points: list[str]  # 채점 포인트
+    question: SkipJsonSchema[str] = ""  # 코드가 채움 (AI 출력 칸 아님): 형식 템플릿에 개념을 넣은 질문
+
+
+def has_final(word: str) -> bool:
+    """개념 이름 끝소리에 받침이 있나 (조사 은/는·이/가·과/와 고르기). 괄호는 빼고 봄: "순환 신경망(RNN)" → "망"
+    ponytail: 영어는 끝 글자로 어림 (L·M·N·R 엘·엠·엔·알, l·m·n·c, -net, 숫자 0·1·3·6·7·8). 틀린 이름이 나오면 여기에 더한다
+    """
+    w = word.split("(")[0].strip() or word
+    c = w[-1]
+    if "가" <= c <= "힣":
+        return (ord(c) - 0xAC00) % 28 != 0
+    return w.lower().endswith("net") or c in "LMNRlmnc013678"
+
+
+def make_question(form: str, concept: str, other: str = "") -> str:
+    """형식 + 개념 → 질문 문장. 조사는 받침 따라: ("차이", "RNN", "GRU") → "RNN과 GRU의 차이점을 설명해줘" """
+    names = {"a": concept, "b": other}
+    pairs = {"는": "은", "가": "이", "와": "과"}  # 받침 없을 때 → 있을 때
+    return re.sub(
+        r"\{(a|b)\}(는|가|와)?",
+        lambda m: names[m[1]] + ((pairs[m[2]] if has_final(names[m[1]]) else m[2]) if m[2] else ""),
+        FORMS[form][0],
+    )
 
 
 def ask_claude(
@@ -175,12 +203,14 @@ def generate(
     feedback: str = "",
     page: str = "",
     avoid: list[str] | tuple = (),
+    concepts: list[str] | tuple = (),
 ) -> Question:
-    """개념 + 조각 → Claude → Question.
+    """개념 + 조각 → 생성 모델 → Question (질문 문장은 형식 템플릿으로 채움).
 
-    - system = 지시문 + 승인 예시 전부(늘 같은 순서) → 캐시 (#58). 같은 개념 예시는 user에서 "가져오지 마라"로
-    - user = (위키 페이지) + (같은 개념 예시 번호) + 조각 + (탈락 이유) + (같은 조각으로 이미 낸 질문)
+    - system = 지시문 + 승인 예시 전부(늘 같은 순서) → 캐시 (#58). 같은 개념 예시는 user에서 "베끼지 마라"로
+    - user = (위키 페이지) + (같은 개념 예시 번호) + 비교 개념 후보 + 조각 + (탈락 이유) + (같은 조각으로 이미 낸 질문)
     - page: 위키 개념 페이지 (비면 "검색만"), feedback: 근거 루프 탈락 이유, avoid: graph.related_questions
+    - concepts: 차이 형식의 비교 개념 후보 = 조각 묶음에 붙은 다른 개념 (graph.bundle_concepts). 없으면 "없음"
     """
     user = ""
     if page:
@@ -207,8 +237,7 @@ def generate(
             user += (
                 f"예시 {', '.join(same)}번은 같은 개념이다. 그 답안을 베끼지 않는다.\n\n"
             )
-    # TODO(#72): <concepts> = 조각 묶음에 붙은 개념 목록 (차이 형식의 비교 개념 후보). 개념 목록을 넘겨받아 아래처럼 넣는다
-    #   user += tag("concepts", "\n".join(f"- {n}" for n in names)) + "\n\n"
+    user += tag("concepts", "\n".join(f"- {n}" for n in concepts) or "없음") + "\n\n"
     user += (
         tag("note_chunks", format_chunks(chunks))
         + f'\n\n노트 조각으로 "{concept}" 문제를 하나 만든다.'
@@ -221,7 +250,9 @@ def generate(
             + tag("previous_questions", "\n".join(f"- {q}" for q in avoid))
             + "\n위 질문과 다른 형식을 고른다."
         )
-    return ask_model(client, system, user, Question, f"{concept}: 생성")
+    q = ask_model(client, system, user, Question, f"{concept}: 생성")
+    q.question = make_question(q.form, concept, q.other)
+    return q
 
 
 if __name__ == "__main__":
@@ -234,11 +265,13 @@ if __name__ == "__main__":
             parse=lambda **kw: sent.update(kw)
             or SimpleNamespace(
                 stop_reason="end_turn",
-                parsed_output=Question(question="Q", answer="A", points=["p"]),
+                parsed_output=Question(form="차이", other="B", answer="A", points=["p"]),
             )
         )
     )
-    examples = load_examples()
+    examples = [  # 평가셋 파일과 따로 (판정을 다시 달아도 안 깨지게)
+        {"concept": c, "question": "Q", "answer": "A", "points": ["p"]} for c in ("XOR 게이트", "퍼셉트론", "시그모이드 함수")
+    ]
     generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake)
     text, user = sent["system"][0]["text"], sent["messages"][0]["content"]
     assert text.count("<example index=") == len(examples) and "['" not in text
@@ -248,13 +281,21 @@ if __name__ == "__main__":
         and all(f'<example index="{i}">\n개념: 퍼셉트론\n' in text for i in same)
         and f"예시 {same[0]}" in user
     )
+    assert "<concepts>\n없음\n</concepts>" in user
+    q = generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake, concepts=["XOR 게이트"])
+    assert "<concepts>\n- XOR 게이트\n</concepts>" in sent["messages"][0]["content"]
+    assert q.question == "퍼셉트론과 B의 차이점을 설명해줘" and "question" not in Question.model_json_schema()["properties"]
+    assert make_question("이유", "LSTM") == "LSTM은 왜 필요한지 설명해줘"
+    assert make_question("동작", "순환 신경망(RNN)") == "순환 신경망(RNN)이 어떻게 동작하는지 설명해줘"
+    assert make_question("차이", "GRU", "ResNet") == "GRU와 ResNet의 차이점을 설명해줘"
+    assert make_question("설명", "LoRA") == "LoRA에 대해 설명해줘"
     print(f"승인 예시 {len(examples)}개")
 
     # 자체 모델 경로 (서버 없이, 가짜 openai): system이 글자로 펴지는지, 토큰이 기록되는지 (#66)
     MODEL = "fake-vllm"
     vllm_sent = {}
     usage = SimpleNamespace(prompt_tokens=100, completion_tokens=20)
-    message = SimpleNamespace(parsed=Question(question="Q", answer="A", points=["p"]))
+    message = SimpleNamespace(parsed=Question(form="차이", other="B", answer="A", points=["p"]))
     completion = SimpleNamespace(
         choices=[SimpleNamespace(finish_reason="stop", message=message)], usage=usage
     )
