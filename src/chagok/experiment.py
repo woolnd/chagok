@@ -109,7 +109,7 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | No
 
 
 def scores(results: list[dict], grades: list, ops_summary: dict, search: dict) -> dict:
-    """지표 모으기: 추정 승인율(만든 문제 중 채점 AI 승인), 문맥 정밀도 평균, 근거·명확함 통과율(마지막 검사),
+    """지표 모으기: 추정 승인율(만든 문제 중 채점 AI 승인), 문맥 정밀도 평균, 근거·형식 통과율(마지막 검사),
     운영 지표(ops.summary), 검색 점수."""
     made = sum(r["result"] == "대기" for r in results)
     approved = sum(g.decision == "승인" for g in grades)
@@ -122,7 +122,7 @@ def scores(results: list[dict], grades: list, ops_summary: dict, search: dict) -
         "concepts": len({r["concept"] for r in results}),
         "precision": sum(precisions) / len(precisions) if precisions else 0.0,
         "grounded_rate": sum(all(x["grounded"] for x in v["sentences"]) for v in verdicts) / len(verdicts) if verdicts else 0.0,
-        "clear_rate": sum(v["clear"] for v in verdicts) / len(verdicts) if verdicts else 0.0,
+        "form_rate": sum(v["form_ok"] for v in verdicts) / len(verdicts) if verdicts else 0.0,
         **{k: ops_summary[k] or 0.0 for k in ("regenerate_rate", "research_rate", "cost_per_question", "seconds_per_question",
                                                "input_tokens_per_question", "cache_read_rate", "cache_saving")},
         **search,

@@ -5,7 +5,7 @@
       ▼
     search        출제 조각 + 앞뒤 (near_chunks). 다시 찾을 땐 find(새 검색어) 조각 3개를 더함
     judge         검색 루프: 충분 → generate / 부족, 시도 남음 → search / 부족, 시도 끝 → END (노트 부족) / 개념 아님 → END (목차 x)
-    generate      문제 만들기 (위키 페이지, 탈락 이유, 같은 조각의 지난 질문 같이)
+    generate      문제 만들기 (비교 개념 후보, 위키 페이지, 탈락 이유, 같은 조각의 지난 질문 같이)
     check         근거 루프: 통과 → save / 탈락, 시도 남음 → generate / 시도 끝 → END (버림)
     save          DB에 "대기"로
     review        멈춤 (interrupt) → 내가 승인/반려하면 이어감 → DB 갱신, 승인이면 목차 날짜
@@ -53,9 +53,9 @@ class State(TypedDict, total=False):
     query: str  # 검색어
     chunks: list[dict]  # 찾아온 노트 조각
     page: str  # 위키 개념 페이지 (WIKI_ON이 False면 "")
-    question: dict  # 문제 초안 (question, answer, points)
+    question: dict  # 문제 초안 (form, other, answer, points, question)
     verdict: dict  # 검사 결과
-    feedback: str  # 근거 탈락 이유 → 다시 생성할 때
+    feedback: str  # 검사 탈락 이유 → 다시 생성할 때
     search_tries: int  # 검색 다시 한 횟수
     generate_tries: int  # 생성 다시 한 횟수
     result: str  # 끝난 이유: 대기 / 승인 / 반려 / 노트 부족 / 개념 아님 / 버림
@@ -89,6 +89,16 @@ def last_asked(conn: psycopg.Connection, chunks: list[dict]) -> dict[str, str]:
     return last
 
 
+def concept_sources(index: dict[str, str]) -> dict[str, list[str]]:
+    """{개념: 위키 출처 조각 id}. 목차에서 뺀 개념·페이지 없는 개념은 빼고."""
+    return {n: page_sources(n) for n in index if index[n] != SKIP and page_path(n).exists()}
+
+
+def bundle_concepts(chunks: list[dict], concept: str) -> list[str]:
+    """조각 묶음에 붙은 다른 개념 = 차이 형식의 비교 개념 후보 (#72)."""
+    return [n for n, src in concept_sources(load_index()).items() if n != concept and any(same_chunk(ch["id"], src) for ch in chunks)]
+
+
 def pick_chunks(chunks: list[dict], index: dict[str, str], last: dict[str, str]) -> Iterator[tuple[str, str]]:
     """문제 낼 (조각 id, 개념 이름)을 하나씩 내준다.
 
@@ -96,7 +106,7 @@ def pick_chunks(chunks: list[dict], index: dict[str, str], last: dict[str, str])
     - 이미 고른 조각의 앞뒤는 건너뜀 (내용이 겹쳐서)
     - 개념 이름은 이번에 안 쓴 것 → 오래 안 나온 것 순
     """
-    sources = {n: page_sources(n) for n in index if index[n] != SKIP and page_path(n).exists()}
+    sources = concept_sources(index)
     concepts = {}
     for ch in chunks:
         names = [n for n, src in sources.items() if same_chunk(ch["id"], src)]
@@ -181,11 +191,12 @@ def build_graph(
         q = generate(
             s["concept"], focus_chunks(s), examples, client,
             feedback=s.get("feedback", ""), page=s.get("page", ""), avoid=related_questions(conn, focus_chunks(s)),
+            concepts=bundle_concepts(focus_chunks(s), s["concept"]),
         )
         return {"question": q.model_dump()}
 
     def check_(s: State) -> dict:
-        v = check(Question(**s["question"]), focus_chunks(s), client)
+        v = check(Question(**s["question"]), focus_chunks(s), client, bundle_concepts(focus_chunks(s), s["concept"]))
         if v.passed:
             return {"verdict": v.model_dump(), "passed": True}
         tries = s.get("generate_tries", 0)
@@ -353,7 +364,7 @@ def weekend(count: int) -> None:
         if answer == "s":
             continue
         reason = ""
-        if answer == "r":  # 평가셋 사유 칸과 같은 모양 "난이도 — 수식 요구"
+        if answer == "r":  # 평가셋 사유 칸과 같은 모양 "근거 — 노트에 없음"
             pick = input("반려 사유: " + "  ".join(f"{n} {r}" for n, r in enumerate(REASONS, start=1)) + " → ").strip()
             reason = REASONS[int(pick) - 1] if pick.isdigit() and 1 <= int(pick) <= len(REASONS) else "기타"
             detail = input("  한 줄: ").strip()
@@ -389,8 +400,8 @@ def self_test() -> None:
     me.judge = lambda concept, chunks, client, target: Judgment(
         chunks=[ChunkJudge(id=ch["id"], relevant=True) for ch in chunks], bundles=[[target]],
         enough=True, missing="", new_query="", is_concept=concept != "점수")
-    me.generate = lambda *_, **__: Question(question="Q", answer="A", points=["p"])
-    me.check = lambda *_: Verdict(sentences=[SentenceCheck(sentence="x", grounded=True, quote="x")], clear=True, clear_reason="")
+    me.generate = lambda *_, **__: Question(form="설명", other="", answer="A", points=["p"], question="Q")
+    me.check = lambda *_: Verdict(sentences=[SentenceCheck(sentence="x", grounded=True, quote="x")], form_ok=True, form_reason="")
 
     # 고르기: 노트를 번갈아 a1, b1 → a2는 a1 옆이라 건너뜀 → a3. 이름표는 안 낸 개념 먼저, 이번 차례에 안 쓴 것 먼저
     assert list(pick_chunks(chunks, index, {})) == [("a1", "점수"), ("b1", "GRU"), ("a3", "XOR 게이트")]
@@ -432,7 +443,7 @@ def self_test() -> None:
     def slow_generate(concept, chunks, examples, client, **_):
         client.messages.parse(model="claude-haiku-5-5", n=len(concept))
         time.sleep(0.1)  # 실행이 겹치게
-        return Question(question="Q", answer="A", points=["p"])
+        return Question(form="설명", other="", answer="A", points=["p"], question="Q")
 
     me.generate = slow_generate
     conn = db.connect(test=True)
@@ -446,7 +457,7 @@ def self_test() -> None:
     # 저장된 입력 (#68): bundles를 주면 검색 판단 없이 바로 생성 → 검사 → 저장. 판단이 불리면 기록돼서 실패
     judged = []
     me.judge = lambda concept, *_: judged.append(concept)
-    me.generate = lambda *_, **__: Question(question="Q", answer="A", points=["p"])
+    me.generate = lambda *_, **__: Question(form="설명", other="", answer="A", points=["p"], question="Q")
     conn = db.connect(test=True)
     app = build_graph(lambda q: [], [], Meter(None), conn, test=True, candidates=near)
     out = ask(app, "GRU", "frozen#3", {}, "b1", given={"chunks": [chunks[3]], "bundles": [["b1"]], "page": ""})

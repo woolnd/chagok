@@ -1,7 +1,7 @@
-"""문제 생성: 이름표 개념과 조각 묶음으로 복습 문제 하나(질문·모범 답안·채점 포인트)를 만든다.
+"""문제 생성: 이름표 개념과 조각 묶음으로 복습 문제 하나(형식·모범 답안·채점 포인트)를 만든다. 질문 문장은 형식 템플릿으로.
 
 흐름
-    개념 + 조각 묶음 (+ 위키 페이지, 탈락 이유, 같은 조각의 지난 질문) → generate → Question
+    개념 + 조각 묶음 (+ 비교 개념 후보, 위키 페이지, 탈락 이유, 같은 조각의 지난 질문) → generate → Question
 
 규칙 (기획서 처음 값)
     - 생성 모델: Claude Haiku 5.5. 문제의 근거는 항상 노트 원문(조각)
@@ -12,11 +12,15 @@
 """
 
 import os
+import re
 from pathlib import Path
 
 import anthropic
 import openai
+from typing import Literal
+
 from pydantic import BaseModel
+from pydantic.json_schema import SkipJsonSchema
 
 from chagok.store import ROOT
 
@@ -25,17 +29,25 @@ FALLBACK_MODEL = "claude-haiku-5-5"  # 자체 모델이 실패하면 쓰는 대�
 MAX_TOKENS = 16000
 VLLM_MAX_TOKENS = 2000  # 자체 모델 출력 한도. 서버 --max-model-len 8192 = 입력 + 출력이라 작게, 문제 하나는 수백 토큰 (#68)
 EXAMPLES = ROOT / "eval" / "review_examples.md"
-USE_EXAMPLES = True  # 승인 문제 예시를 보여 줄지 (#54: 예시를 보고 질문 모양·범위를 맞추게, 기획서 원칙 4)
+USE_EXAMPLES = True  # 승인 문제 예시를 보여 줄지 (기획서 원칙 4)
 
-# 공통: 받는 사람 문장과 반려 기준. 생성·검사·채점(·평가셋 안내문)이 같은 글을 쓴다 (이름 = grade.REASONS)
-READER = "문제를 받는 사람은 출근길에 메일로 문제를 받고, 노트 없이 머릿속으로 1분 안에 답한다."
+# 공통: 받는 사람 문장과 반려 기준. 생성·검사·채점이 같은 글을 쓴다 (이름 = grade.REASONS)
+READER = "받는 사람은 출근길에 메일로 문제를 받고, 노트 없이 1분 안에 말로 답한다."
+
+# 질문 형식 4개 (#72): 이름 → (질문 템플릿, 노트에 있어야 할 것). AI는 형식만 고르고 질문 문장은 템플릿으로
+FORMS = {
+    "설명": ("{a}에 대해 설명해줘", "무엇인지 (한 줄 정의)"),
+    "이유": ("{a}는 왜 필요한지 설명해줘", "왜 필요한지"),
+    "동작": ("{a}가 어떻게 동작하는지 설명해줘", "돌아가는 순서 (단계가 2개 이상)"),
+    "차이": ("{a}와 {b}의 차이점을 설명해줘", "두 개념을 직접 나란히 비교한 내용"),
+}
 CRITERIA = {
-    "분명함": '분명함 (질문): 한 번 읽고 무엇을 답할지 바로 떠올라야 한다. 돌려 말함, 겹친 조건("~와 비교하여"·"~를 중심으로"), 다른 것과 헷갈리는 이름, 노트를 봐야 아는 표현("모델 2", "위 그림", "뒤의")이 있으면 반려한다.',
-    "개념": "개념 (질문): 개념의 기본(무엇이고, 어떻게 동작하고, 왜 필요하고, 다른 것과 어떻게 다른지) 중 핵심 포인트에 있는 것을 물어야 한다. 다른 개념을 묻거나 답을 먼저 말하면 반려한다.",
-    "난이도": "난이도 (질문·답안): 말로 1분 안에 답할 수 있어야 한다. 세부 사실·숫자, 어려운 세부 동작, 설명에 필요 없는 다른 개념 엮기, 수식·기호(θ 같은 그리스 문자 포함)가 있으면 반려한다.",
-    "중복": "중복 (질문): 같은 조각으로 만든 지난 질문과 같은 내용이면 개념 이름이 달라도 반려한다.",
-    "근거": "근거 (답안): 모든 문장이 노트에 있어야 한다. 다른 말로 바꾸거나 합친 것은 괜찮지만, 노트에 없거나 노트와 다른 사실·결론, 노트보다 강한 단정(항상, 반드시)이 있으면 반려한다.",
-    "맞춤": "맞춤 (답안): 묻는 것의 핵심이 먼저, 빠짐없이 나와야 한다. 아니면 반려한다.",
+    "형식": "형식: 고른 형식에 답할 내용이 노트에 있어야 한다. "
+    "과대적합처럼 현상인 개념은 설명만 고른다. "
+    "차이는 두 개념이 같은 층위여야 하고, 한쪽이 다른 쪽의 종류나 부품이면 안 된다.",
+    "근거": "근거: 답안은 노트에 있는 내용만 쓴다.",
+    "맞춤": "맞춤: 첫 문장에서 바로 답한다. 첫 문장의 주어는 질문한 개념이고, 이유 형식이면 첫 문장이 이유다.",
+    "중복": "중복: 지난 질문과 같은 걸 묻지 않는다.",
 }
 
 
@@ -50,35 +62,64 @@ def tag(name: str, body: str) -> str:
 
 
 SYSTEM = f"""<role>
-너는 학습 노트로 복습 문제를 만드는 출제자다. 노트 조각만 근거로, 주어진 개념에 대한 서술형 문제 하나를 만든다.
+노트로 복습 문제를 만든다.
 </role>
 
 <context>
 {READER}
 </context>
 
+<forms>
+{chr(10).join(f'- {name}: "{tmpl}" — 노트에 있어야 할 것: {need}' for name, (tmpl, need) in FORMS.items())}
+</forms>
+
 <criteria>
-아래 기준으로 반려되지 않을 문제를 만든다.
 {criteria()}
 </criteria>
 
 <output>
-1. 질문: 한 문장으로 짧고 쉽게, 한 가지만 묻는다.
-2. 모범 답안: 2~4문장으로 수식·기호 없이 말로 쓰고, 묻는 것의 핵심을 첫 문장에 쓴다.
-3. 채점 포인트: 모범 답안에서 꼭 들어가야 할 핵심을 2~3개로 짧게 나눈다.
+1. 형식: 노트에 맞는 형식 하나를 고른다.
+2. 비교 개념: 차이일 때만 <concepts>에서 하나 고른다. 아니면 비운다.
+3. 모범 답안: 2~4문장. 합니다체로, 수식 없이 말로 쓴다.
+   첫 문장에 결론을 쓰고, 나머지 문장은 그 근거를 노트에서 붙인다.
+4. 채점 포인트: 꼭 들어갈 내용 2~3개.
 </output>
 
 <notes>
-<examples>의 문제는 질문 모양과 범위만 참고하고, 내용과 문장은 이번 노트 조각으로 새로 쓴다.
+<examples>는 답안 길이만 참고한다.
 </notes>"""
 
 
 class Question(BaseModel):
-    """만든 문제 하나. 세 칸 모두 반드시 채워짐 (출력 형식으로 강제)."""
+    """만든 문제 하나. AI 칸은 모두 반드시 채워짐 (출력 형식으로 강제)."""
 
-    question: str  # 질문
+    form: Literal["설명", "이유", "동작", "차이"]  # 질문 형식 (FORMS)
+    other: str  # 비교 개념: 차이일 때만, 아니면 ""
     answer: str  # 모범 답안
     points: list[str]  # 채점 포인트
+    question: SkipJsonSchema[str] = ""  # 코드가 채움 (AI 출력 칸 아님): 형식 템플릿에 개념을 넣은 질문
+
+
+def has_final(word: str) -> bool:
+    """개념 이름 끝소리에 받침이 있나 (조사 은/는·이/가·과/와 고르기). 괄호는 빼고 봄: "순환 신경망(RNN)" → "망"
+    ponytail: 영어는 끝 글자로 어림 (L·M·N·R 엘·엠·엔·알, l·m·n·c, -net·-ng, 숫자 0·1·3·6·7·8). 틀린 이름이 나오면 여기에 더한다
+    """
+    w = word.split("(")[0].strip() or word
+    c = w[-1]
+    if "가" <= c <= "힣":
+        return (ord(c) - 0xAC00) % 28 != 0
+    return w.lower().endswith(("net", "ng")) or c in "LMNRlmnc013678"
+
+
+def make_question(form: str, concept: str, other: str = "") -> str:
+    """형식 + 개념 → 질문 문장. 조사는 받침 따라: ("차이", "RNN", "GRU") → "RNN과 GRU의 차이점을 설명해줘" """
+    names = {"a": concept, "b": other}
+    pairs = {"는": "은", "가": "이", "와": "과"}  # 받침 없을 때 → 있을 때
+    return re.sub(
+        r"\{(a|b)\}(는|가|와)?",
+        lambda m: names[m[1]] + ((pairs[m[2]] if has_final(names[m[1]]) else m[2]) if m[2] else ""),
+        FORMS[form][0],
+    )
 
 
 def ask_claude(
@@ -165,19 +206,20 @@ def generate(
     feedback: str = "",
     page: str = "",
     avoid: list[str] | tuple = (),
+    concepts: list[str] | tuple = (),
 ) -> Question:
-    """개념 + 조각 → Claude → Question.
+    """개념 + 조각 → 생성 모델 → Question (질문 문장은 형식 템플릿으로 채움).
 
-    - system = 지시문 + 승인 예시 전부(늘 같은 순서) → 캐시 (#58). 같은 개념 예시는 user에서 "가져오지 마라"로
-    - user = (위키 페이지) + (같은 개념 예시 번호) + 조각 + (탈락 이유) + (같은 조각으로 이미 낸 질문)
+    - system = 지시문 + 승인 예시 전부(늘 같은 순서) → 캐시 (#58). 같은 개념 예시는 user에서 "베끼지 마라"로
+    - user = (위키 페이지) + (같은 개념 예시 번호) + 비교 개념 후보 + 조각 + (탈락 이유) + (같은 조각으로 이미 낸 질문)
     - page: 위키 개념 페이지 (비면 "검색만"), feedback: 근거 루프 탈락 이유, avoid: graph.related_questions
+    - concepts: 차이 형식의 비교 개념 후보 = 조각 묶음에 붙은 다른 개념 (graph.bundle_concepts). 없으면 "없음"
     """
     user = ""
     if page:
         user += (
             tag("concept_page", page) + "\n"
-            "개념 페이지는 전체 그림을 보는 용도다. 핵심 포인트 중 아래 노트 조각에 있는 것만 이 문제에서 꼭 물어야 할 것으로 참고한다. "
-            "모범 답안의 근거는 아래 노트 조각에서만 가져온다.\n\n"
+            "개념 페이지는 참고만 한다. 답안은 노트 조각으로 쓴다.\n\n"
         )
     system = SYSTEM
     if USE_EXAMPLES and examples:
@@ -196,22 +238,24 @@ def generate(
         same = [str(i) for i, e in enumerate(examples, 1) if e["concept"] == concept]
         if same:
             user += (
-                f"예시 {', '.join(same)}번은 지금 만드는 개념과 같은 개념이다. "
-                "그 예시의 질문·내용은 가져오지 말고, 아래 노트 조각으로 새로 만든다.\n\n"
+                f"예시 {', '.join(same)}번은 같은 개념이다. 그 답안을 베끼지 않는다.\n\n"
             )
+    user += tag("concepts", "\n".join(f"- {n}" for n in concepts) or "없음") + "\n\n"
     user += (
         tag("note_chunks", format_chunks(chunks))
-        + f'\n\n위 노트 조각만 근거로 "{concept}" 문제를 하나 만들어라.'
+        + f'\n\n노트 조각으로 "{concept}" 문제를 하나 만든다.'
     )
     if feedback:
-        user += "\n\n" + tag("feedback", feedback) + "\n위 이유를 고쳐서 다시 만들어라."
+        user += "\n\n" + tag("feedback", feedback) + "\n위 이유를 고쳐서 다시 만든다."
     if avoid:
         user += (
             "\n\n"
             + tag("previous_questions", "\n".join(f"- {q}" for q in avoid))
-            + "\n위 질문들과 같은 내용을 묻지 말고, 이 개념만의 다른 점을 묻는 문제를 만들어라."
+            + "\n위 질문과 다른 형식을 고른다."
         )
-    return ask_model(client, system, user, Question, f"{concept}: 생성")
+    q = ask_model(client, system, user, Question, f"{concept}: 생성")
+    q.question = make_question(q.form, concept, q.other)
+    return q
 
 
 if __name__ == "__main__":
@@ -224,11 +268,13 @@ if __name__ == "__main__":
             parse=lambda **kw: sent.update(kw)
             or SimpleNamespace(
                 stop_reason="end_turn",
-                parsed_output=Question(question="Q", answer="A", points=["p"]),
+                parsed_output=Question(form="차이", other="B", answer="A", points=["p"]),
             )
         )
     )
-    examples = load_examples()
+    examples = [  # 평가셋 파일과 따로 (판정을 다시 달아도 안 깨지게)
+        {"concept": c, "question": "Q", "answer": "A", "points": ["p"]} for c in ("XOR 게이트", "퍼셉트론", "시그모이드 함수")
+    ]
     generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake)
     text, user = sent["system"][0]["text"], sent["messages"][0]["content"]
     assert text.count("<example index=") == len(examples) and "['" not in text
@@ -238,13 +284,22 @@ if __name__ == "__main__":
         and all(f'<example index="{i}">\n개념: 퍼셉트론\n' in text for i in same)
         and f"예시 {same[0]}" in user
     )
+    assert "<concepts>\n없음\n</concepts>" in user
+    q = generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake, concepts=["XOR 게이트"])
+    assert "<concepts>\n- XOR 게이트\n</concepts>" in sent["messages"][0]["content"]
+    assert q.question == "퍼셉트론과 B의 차이점을 설명해줘" and "question" not in Question.model_json_schema()["properties"]
+    assert make_question("이유", "LSTM") == "LSTM은 왜 필요한지 설명해줘"
+    assert make_question("동작", "순환 신경망(RNN)") == "순환 신경망(RNN)이 어떻게 동작하는지 설명해줘"
+    assert make_question("차이", "GRU", "ResNet") == "GRU와 ResNet의 차이점을 설명해줘"
+    assert make_question("설명", "LoRA") == "LoRA에 대해 설명해줘"
+    assert make_question("동작", "Prompt Tuning") == "Prompt Tuning이 어떻게 동작하는지 설명해줘"
     print(f"승인 예시 {len(examples)}개")
 
     # 자체 모델 경로 (서버 없이, 가짜 openai): system이 글자로 펴지는지, 토큰이 기록되는지 (#66)
     MODEL = "fake-vllm"
     vllm_sent = {}
     usage = SimpleNamespace(prompt_tokens=100, completion_tokens=20)
-    message = SimpleNamespace(parsed=Question(question="Q", answer="A", points=["p"]))
+    message = SimpleNamespace(parsed=Question(form="차이", other="B", answer="A", points=["p"]))
     completion = SimpleNamespace(
         choices=[SimpleNamespace(finish_reason="stop", message=message)], usage=usage
     )
