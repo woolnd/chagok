@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 
 import anthropic
+import httpx
 import openai
 from typing import Literal
 
@@ -145,6 +146,7 @@ def ask_model(client, system, user: str, output_format, what: str):
     - 자체 모델: vLLM의 OpenAI 호환 API (주소는 .env의 VLLM_BASE_URL), 출력 형식은 vLLM이 스키마로 강제.
       system 블록의 cache_control은 Anthropic 전용이라 글자만 보냄 (vLLM은 서버가 알아서 캐시).
       토큰은 client.calls(ops.Meter)에 (모델, 입력, 출력, 0, 0)으로 기록
+    - 주소가 Ollama(:11434)면 Ollama 자체 API(/api/chat, think false). /v1로는 생각을 못 꿔 답이 비었음 (#74)
     - 자체 모델이 실패하면(서버 꺼짐·형식 깨짐 등) Claude로 다시. 실험에선 "[대체]" 줄로 몇 번인지 본다
     """
     if MODEL.startswith("claude-"):
@@ -155,6 +157,31 @@ def ask_model(client, system, user: str, output_format, what: str):
             if isinstance(system, str)
             else "".join(block["text"] for block in system)
         )
+        base_url = os.environ["VLLM_BASE_URL"]
+        if ":11434" in base_url:  # Ollama 기본 포트: /v1로는 생각 모드를 못 꿔 답이 비어서 자체 API로 (#74)
+            response = httpx.post(
+                base_url.removesuffix("/v1") + "/api/chat",
+                json={
+                    "model": MODEL,
+                    "stream": False,
+                    "think": False,
+                    "format": output_format.model_json_schema(),
+                    "options": {"num_predict": VLLM_MAX_TOKENS},
+                    "messages": [
+                        {"role": "system", "content": text},
+                        {"role": "user", "content": user},
+                    ],
+                },
+                timeout=600,
+            )
+            response.raise_for_status()
+            body = response.json()
+            if body.get("done_reason") == "length":
+                raise RuntimeError(f"{what} 실패 (length)")
+            client.calls.append(
+                (MODEL, body["prompt_eval_count"], body["eval_count"], 0, 0)
+            )
+            return output_format.model_validate_json(body["message"]["content"])
         vllm = openai.OpenAI(
             base_url=os.environ["VLLM_BASE_URL"], api_key=os.environ["VLLM_API_KEY"]
         )  # vLLM은 키 검사 안 함
@@ -322,6 +349,21 @@ if __name__ == "__main__":
         ("fake-vllm", 100, 20, 0, 0)
     ]
     assert vllm_sent["extra_body"] == {"chat_template_kwargs": {"enable_thinking": False}}  # 생각 끄기 (#68)
+
+    # Ollama 경로 (가짜 httpx): 자체 API로, 생각 끄고, 스키마 강제, 토큰 기록 (#74)
+    ollama_sent = {}
+    reply = Question(form="차이", other="B", answer="A", points=["p"]).model_dump_json()
+    body = {"message": {"content": reply}, "done_reason": "stop", "prompt_eval_count": 90, "eval_count": 15}
+    httpx.post = lambda url, json, timeout: ollama_sent.update(url=url, **json) or SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: body
+    )
+    os.environ["VLLM_BASE_URL"], vllm_url = "http://localhost:11434/v1", os.environ["VLLM_BASE_URL"]
+    fake.calls = []
+    q = generate("퍼셉트론", [{"id": "a", "text": "t"}], examples, fake)
+    assert ollama_sent["url"] == "http://localhost:11434/api/chat" and ollama_sent["think"] is False
+    assert ollama_sent["format"] == Question.model_json_schema() and q.answer == "A"
+    assert fake.calls == [("fake-vllm", 90, 15, 0, 0)]
+    os.environ["VLLM_BASE_URL"] = vllm_url
 
     # 대체 경로: 자체 모델이 터지면 Claude로, Claude엔 캐시 블록 그대로
     def down(**kw):
