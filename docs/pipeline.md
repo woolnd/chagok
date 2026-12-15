@@ -83,6 +83,10 @@ RRF: 두 순위를 등수로 합침 → 상위 10개 조각
   - L4 24GB에 맞춘 모델별 옵션: Qwen3.5-9B는 이미지 끔·`--gpu-memory-utilization 0.95`·`--max-num-seqs 16`, Gemma 4 E4B는 글자만(`Gemma4ForCausalLM`)·0.95·16·`--max-model-len 6144`·`--enforce-eager`
   - 자체 모델 출력 한도는 2000 토큰(`VLLM_MAX_TOKENS`, 서버 길이 = 입력 + 출력), Qwen 생각 모드는 끔
   - 작은 모델은 "이러면 반려"(`<criteria>`)를 쓰는 법으로 잘 못 바꿔서, 생성 지시문 `<output>`에 쓰는 법을 직접 적음: 질문은 한 가지만, 답안은 수식·기호 없이 말로 (#70, 공통 기준 `CRITERIA`는 그대로)
+- 맥북 Ollama (#74): Gemma 4 E4B를 GGUF Q4_K_M으로 맥북 Ollama에서 돌린다. `VLLM_BASE_URL`이 `:11434`면 Ollama 자체 API(`/api/chat`, `think: false`, `format`에 `Question` 스키마)로 부른다. OpenAI 호환 `/v1`로는 생각 모드를 못 꺼 답이 비었음
+  - 모델 만들기는 `colab/gguf_quantize.ipynb` (Colab L4, llama.cpp: bf16 변환 → 노트 조각으로 imatrix → Q4_K_M, 15G → 5G)
+  - 맥북: `Modelfile`에 `FROM ./gemma-4-e4b-q4_k_m.gguf`·`PARAMETER num_ctx 16384` → `ollama create gemma-4-e4b-q4`. 실험 설정 `gen_model`도 `gemma-4-e4b-q4`
+  - Ollama 앱으로 띄우면 한 번에 하나씩(`-np 1`). 동시에 돌리려면 `launchctl setenv OLLAMA_NUM_PARALLEL 4` 뒤 앱을 다시 켬
 
 - 개념 몇 개로 만들어 보기는 실험의 `--limit`으로 (`python -m chagok.generate`는 예시 꺼내기·자체 모델 경로·대체 경로 확인만, API 없이)
 
