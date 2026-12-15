@@ -1,0 +1,7 @@
+{
+  "name": "exp-046",
+  "changed": "생성 gemma-4-e4b. 바닥 + 하이브리드 + 리랭커 + ### 자르기 + 위키 + 조각 기준 출제 + 캐싱 + 병렬 (이번에 켠 것: 병렬)",
+  "wiki_on": true,
+  "workers": 4,
+  "gen_model": "gemma-4-e4b"
+}
