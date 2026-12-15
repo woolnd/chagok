@@ -1,0 +1,7 @@
+{
+  "name": "exp-048",
+  "changed": "생성 gemma-4-e4b-q4 (GGUF Q4_K_M, 노트 조각 imatrix, 맥북 M2 Pro Ollama, num_ctx 16384, 생각 끔, Ollama 앱이라 서버는 한 번에 하나씩(-np 1)). 나머지 exp-045와 같음",
+  "wiki_on": true,
+  "workers": 4,
+  "gen_model": "gemma-4-e4b-q4"
+}

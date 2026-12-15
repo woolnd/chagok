@@ -40,6 +40,7 @@ PRICES = {
     "kanana-2-3b": (0, 0, 0, 0),
     "qwen3.5-9b": (0, 0, 0, 0),
     "gemma-4-e4b": (0, 0, 0, 0),
+    "gemma-4-e4b-q4": (0, 0, 0, 0),  # 맥북 Ollama GGUF Q4_K_M (#74)
 }
 
 
