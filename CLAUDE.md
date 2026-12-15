@@ -140,7 +140,7 @@ HNSW는 노트가 적으면 차이가 작을 수 있어서, 전부 비교한 결
 2. Claude 기준선 기록: 자동 검사 통과율, 생성 시간, 문제당 비용. 사용한 노트, 프롬프트, 평가셋 버전도 같이 남긴다.
 3. 생성 모델 교체 구조: 생성 모델 호출을 하나로 감싸고, 설정값으로 Claude와 자체 모델을 고른다. Claude는 대체 경로로 남긴다.
 4. vLLM으로 모델 비교: Colab Pro GPU(L4 24GB, 모델 하나씩 원본 bf16, `--max-model-len 8192`)에서 vLLM(`pip install vllm`, Colab은 Docker 불가)으로 한국어를 잘하는 후보 2~3개를 띄우고, 맥북에서 터널로 부른다. 후보는 2026년 모델 중 맥북에서도 돌릴 수 있는 크기(10B 이하): Qwen3.5-9B, Gemma 4 E4B, Kanana-2-3B-instruct. 연결 확인은 Kanana로 문제 1개 먼저. L4·A100이 잘 안 잡혀(2026-12 Colab 재고 부족) 잡힌 L4로 비교까지 한 번에. 비교용 위키·검색 결과를 저장해 모든 모델에 똑같이 넣는다. 채점은 Batch API. 비교: 추정 승인율, 통과율, 생성 시간, 처리량, 비용.
-5. 양자화: 원본과 AWQ 등 양자화 모델의 품질·속도·GPU 메모리를 비교한다 (Colab L4).
+5. 양자화: Gemma 4 E4B GGUF 4bit(Q4_K_M)를 맥북 Ollama에서 돌려, 품질은 원본(exp-045·046)과, 속도·메모리는 Claude와 비교한다. AWQ는 GPU 서빙용이라 뺀다 (운영에 GPU를 안 빌림).
 6. Docker 이미지화: 차곡 앱 서버를 이미지로 만든다.
 7. 쿠버네티스: 맥북 Minikube로 앱 서버의 Deployment·Service·Secret을 익힌다. 모델 서버는 컨테이너 밖(맥 Docker는 GPU 불가)에서 부른다.
 
