@@ -74,19 +74,15 @@ RRF: 두 순위를 등수로 합침 → 상위 10개 조각
   - 개념마다 달라지는 것(위키 페이지, 노트 조각, 탈락 이유, 지난 질문)은 모두 user 메시지로
 - 출력 형식을 정해 두어(`Question`) 채점 포인트 칸이 항상 채워진다.
 - 생성 모델은 싸게 여러 번 돌려 보려고 Haiku로 시작했다. 고도화 때 Sonnet·Opus와 승인율로 비교한다.
-- 생성 모델 교체 (#66): 생성만 `generate.ask_model`을 거친다. `MODEL`(실험 설정 `gen_model`)이 `claude-`로 시작하면 Claude, 아니면 vLLM에 띄운 자체 모델
-  - 자체 모델은 OpenAI 호환 API(`openai` 패키지, 주소는 `VLLM_BASE_URL`)로 부르고, 출력 형식(`Question`)은 vLLM이 스키마로 강제한다. `cache_control`은 Anthropic 전용이라 system 글자만 보낸다
-  - 토큰은 `Meter` 기록에 같이 쌓는다 (캐시 칸 0). 실패하면(서버 꺼짐·형식 깨짐) `[대체]` 줄을 남기고 Claude(`FALLBACK_MODEL`)로 다시
+- 생성 모델 교체 (#66): 생성만 `generate.ask_model`을 거친다. `MODEL`(실험 설정 `gen_model`)이 `claude-`로 시작하면 Claude, 아니면 맥북 Ollama에 올린 자체 모델. 운영은 `gemma-4-e4b-q4` (#78)
+  - Ollama 자체 API(`/api/chat`, 주소는 `OLLAMA_URL`, 기본 `http://localhost:11434`)로 `think: false`, `format`에 `Question` 스키마를 넣어 부른다. OpenAI 호환 `/v1`로는 생각 모드를 못 꺼 답이 비었음 (#74). `cache_control`은 Anthropic 전용이라 system 글자만 보낸다
+  - 토큰은 `Meter` 기록에 같이 쌓는다 (캐시 칸 0). 실패하면(Ollama 꺼짐·형식 깨짐) `[대체]` 줄을 남기고 Claude(`FALLBACK_MODEL`)로 다시. 출력 한도 2000 토큰(`OLLAMA_MAX_TOKENS`)
   - 검사·채점·검색 판단·위키는 Claude 그대로 (만드는 AI와 검사하는 AI 분리, 채점기가 같아야 모델 비교가 공정)
-- 모델 비교 (#68): 저장 입력(`eval/inputs-v1.json`, 개념마다 출제 조각·묶음·위키 페이지)을 실험 설정 `inputs`로 주면 검색·판단을 건너뛰고 바로 생성. 지난 질문은 넣지 않음 → 모든 모델이 같은 입력을 받음
-  - 저장 입력 만들기: `python -m chagok.experiment experiments/exp-022.json --save-inputs eval/inputs-v1.json`
-  - 서버는 `colab/vllm_serve.ipynb` (Colab L4, vLLM 0.35.0, bf16, 터널은 cloudflared, 막히면 ngrok). 모델을 바꿀 땐 `pkill -f "vllm serve"` → GPU 0 MiB 확인 → 셀 2를 한 번만
-  - L4 24GB에 맞춘 모델별 옵션: Qwen3.5-9B는 이미지 끔·`--gpu-memory-utilization 0.95`·`--max-num-seqs 16`, Gemma 4 E4B는 글자만(`Gemma4ForCausalLM`)·0.95·16·`--max-model-len 6144`·`--enforce-eager`
-  - 자체 모델 출력 한도는 2000 토큰(`VLLM_MAX_TOKENS`, 서버 길이 = 입력 + 출력), Qwen 생각 모드는 끔
   - 작은 모델은 "이러면 반려"(`<criteria>`)를 쓰는 법으로 잘 못 바꿔서, 생성 지시문 `<output>`에 쓰는 법을 직접 적음: 질문은 한 가지만, 답안은 수식·기호 없이 말로 (#70, 공통 기준 `CRITERIA`는 그대로)
-- 맥북 Ollama (#74): Gemma 4 E4B를 GGUF Q4_K_M으로 맥북 Ollama에서 돌린다. `VLLM_BASE_URL`이 `:11434`면 Ollama 자체 API(`/api/chat`, `think: false`, `format`에 `Question` 스키마)로 부른다. OpenAI 호환 `/v1`로는 생각 모드를 못 꺼 답이 비었음
+- 모델 비교 (#68): 당시엔 개념마다 출제 조각·묶음·위키를 저장해(`eval/inputs-v1.json`) 모든 후보에 같은 입력을 주고, Colab L4 vLLM(bf16)에 Qwen3.5-9B·Gemma 4 E4B·Kanana-2-3B를 띄워 비교했다. 저장 입력·vLLM 경로는 #80에서 지움, 서버 노트북 `colab/vllm_serve.ipynb`는 기록으로 남김 (결과는 보고서 exp-021~046)
+- 맥북 Ollama (#74): Gemma 4 E4B를 GGUF Q4_K_M으로
   - 모델 만들기는 `colab/gguf_quantize.ipynb` (Colab L4, llama.cpp: bf16 변환 → 노트 조각으로 imatrix → Q4_K_M, 15G → 5G)
-  - 맥북: `Modelfile`에 `FROM ./gemma-4-e4b-q4_k_m.gguf`·`PARAMETER num_ctx 16384` → `ollama create gemma-4-e4b-q4`. 실험 설정 `gen_model`도 `gemma-4-e4b-q4`
+  - 맥북: `Modelfile`에 `FROM ./gemma-4-e4b-q4_k_m.gguf`·`PARAMETER num_ctx 16384` → `ollama create gemma-4-e4b-q4`
   - Ollama 앱으로 띄우면 한 번에 하나씩(`-np 1`). 동시에 돌리려면 `launchctl setenv OLLAMA_NUM_PARALLEL 4` 뒤 앱을 다시 켬
 
 - 개념 몇 개로 만들어 보기는 실험의 `--limit`으로 (`python -m chagok.generate`는 예시 꺼내기·자체 모델 경로·대체 경로 확인만, API 없이)
