@@ -885,3 +885,20 @@ $ uv run --env-file .env python -m chagok.wiki --fill
 - Gemma Q4 (exp-050): 0.98 (047·048 0.91·0.89), 다시 만듦 0.35 → 0.28. 기울기 소실 원인, 과대적합 설명
 - 원인 형식 4번 중 1번 잘못 고름 (Claude 에이전트 "왜 생기는지" → 다시 만들어 이유)
 - 남은 것: 한 번씩만 잼. 남은 반려는 대부분 맞춤(첫 문장 주어), 차이 짝 층위(샘플링), SVD를 행렬 분해 일반으로 넓힘
+
+## 2026-12-16 · 문제 초기화, 운영 생성 Ollama, 주말 자동 만들기 (#78)
+
+왜
+- DB 문제(승인 9·반려 1)가 #72·#76 형식 전에 만든 것이라 비우고 처음부터. Gemma Q4가 Claude와 비슷하거나 나아서(exp-049 0.92, exp-050 0.98) 운영 생성도 맥북 Ollama로
+
+바꾼 것
+- 기존 문제·목차는 레포 밖 `../chagok-backup/`에 남기고 진짜 DB(questions·runs·멈춘 흐름) 비움, 목차 출제일 9개 "-"로
+- `generate.MODEL = "gemma-4-e4b-q4"` (실험은 설정 기본값 claude로 덮어써서 그대로)
+- 주말 명령을 `make`(만들기만, 입력 없음)·`review`(검토만)로 나눔. 명령 없이 개수만 주면 예전처럼 만들고 바로 검토
+- `scripts/weekly.sh` + launchd plist: 토요일 10시·로그인 때 → Ollama 켜기 → make → 맥 알림
+
+확인 항목
+- `chagok.generate`·`chagok.graph --test` 통과
+- launchd로 FORCE 시험: Ollama 모델이 GPU에 올라가고(3.2GB) make가 돎 → 중간에 멈추고 만든 문제는 지움 (토요일부터 처음으로)
+- 겪은 것: launchd가 바탕화면 안 스크립트를 못 엶(127, 보호 폴더) → 전체 디스크 접근 권한에 /bin/zsh
+- 남은 것: 토요일 첫 자동 실행·알림, 주말 검토로 Gemma 문제 실제 승인율, 평일 메일이 새 문제로 나가는지
