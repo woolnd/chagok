@@ -200,7 +200,7 @@ def tidy_concepts(
                 heads += re.findall(r"^### (.+)", ch["text"], re.M)
         lines.append(f"- {name} | 출처 소제목: {', '.join(heads)}")
     user = tag("known_concepts", ", ".join(existing) or "없음") + "\n\n" + tag("new_concepts", "\n".join(lines))
-    changes = ask_claude(client, WIKI_MODEL, TIDY_SYSTEM, user, Tidy    , "개념 정리").changes
+    changes = ask_claude(client, WIKI_MODEL, TIDY_SYSTEM, user, Tidy, "개념 정리").changes
 
     targets = set(merged) | set(existing)
     into = {ch.name: ch.into for ch in changes if ch.name in merged and ch.into in targets and ch.into != ch.name}

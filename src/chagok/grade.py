@@ -48,7 +48,6 @@ GRADE_SYSTEM = f"""<role>
 
 # 판정 예시 (eval/review_examples.md id, v2 #72): 승인 4(형식마다 하나) + 사유별 반려 9
 # 차이 짝(r08 상하위, r35 부품) · 현상 형식(r21) · 맞춤(r05 이유 아님, r29 주어) · 근거(r17 인과) · 반복(r20) · 노트 표현(r12) · 노트 숫자(r42)
-USE_SHOTS = True
 SHOT_IDS = ["r09", "r50", "r45", "r03", "r08", "r35", "r21", "r05", "r29", "r17", "r20", "r12", "r42"]
 
 # 수식 기호: 아래첨자, 등호·화살표, 노름·미분·합, 그리스 문자, W_Q 같은 밑줄 첨자. 내가 늘 반려해서 API 없이 코드로 반려
@@ -140,7 +139,7 @@ def grade(
         if it["id"] in SHOT_IDS and it["concept"] != item["concept"]
     ]
     system = GRADE_SYSTEM
-    if USE_SHOTS and shots:
+    if shots:
         shown = "\n".join(
             f"<example>\n개념: {s['concept']}\n질문: {s['question']}\n모범 답안: {s['answer']}\n"
             f"이유: {'반려할 기준 없음' if s['label'] == '승인' else s['note']}\n"
@@ -270,7 +269,7 @@ if __name__ == "__main__":
     r = agreement(items, grades)
     print(f"내가 판정한 문제 {len(items)}개 (eval/review_examples.md)")
     print(
-        f"승인/반려 일치 {r['approve']:.2f} (판정 예시 {len(SHOT_IDS) if USE_SHOTS else 0}개, 같은 개념은 빼고)"
+        f"승인/반려 일치 {r['approve']:.2f} (판정 예시 {len(SHOT_IDS)}개, 같은 개념은 빼고)"
     )
     print(
         f"승인 맞힘 {r['approve_hit'][0]}/{r['approve_hit'][1]}  반려 맞힘 {r['reject_hit'][0]}/{r['reject_hit'][1]}"

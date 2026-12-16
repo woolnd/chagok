@@ -100,7 +100,7 @@ graph LR
 
 - **흐름**: LangGraph (검사에서 떨어지면 되돌아가고, 내 검토에서 멈춤)
 - **AI**: Claude Haiku 5.5 (생성 · 검사 · 채점), LangSmith (실행 기록)
-- **자체 모델 비교**: vLLM (Colab L4, OpenAI 호환 API) + cloudflared 터널, Gemma 4 E4B · Qwen3.5-9B · Kanana-2-3B
+- **자체 모델**: Gemma 4 E4B GGUF Q4_K_M (llama.cpp로 양자화) → 맥북 Ollama로 주말 생성. 후보 비교(Qwen3.5-9B · Kanana-2-3B)는 Colab L4 vLLM으로 했음
 - **검색**: BM25(kiwi 형태소) + bge-m3 벡터(FAISS HNSW) → RRF → bge-reranker-v2-m3
 - **운영**: Neon(Postgres), GitHub Actions(cron-job.org가 평일 7:30에 깨움), Resend(메일)
 

@@ -13,7 +13,7 @@ ANTHROPIC_API_KEY=…         # 생성·검사·채점
 DATABASE_URL=postgresql://… # Neon 진짜 DB (문제·검토·운영 기록·멈춘 흐름)
 TEST_DATABASE_URL=postgresql://…  # Neon 시험용 브랜치 (시험·실험)
 RESEND_API_KEY=… MAIL_TO=…  # 메일
-VLLM_BASE_URL=http://localhost:11434/v1  # 자체 생성 모델 서버. 운영은 맥북 Ollama(:11434, #78), 실험 때 Colab vLLM 주소로 바꿈
+OLLAMA_URL=http://localhost:11434  # 자체 생성 모델 (맥북 Ollama, 선택: 없으면 이 기본값, #78)
 LANGSMITH_TRACING=true LANGSMITH_API_KEY=… LANGSMITH_PROJECT=chagok  # 실행 기록 (선택)
 ```
 
