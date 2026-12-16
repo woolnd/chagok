@@ -326,11 +326,8 @@ def review(qid: int, ok: bool, reason: str, graph, conn: psycopg.Connection) -> 
     graph.invoke(Command(resume={"ok": ok, "reason": reason}), {"configurable": {"thread_id": thread}})
 
 
-def weekend(count: int) -> None:
-    """주말 명령: 문제 만들기 → 터미널에서 검토.
-
-    count = 이번에 검토할 수. 남은 대기가 있으면 그만큼 덜 만든다. 0이면 남은 대기만 검토
-    """
+def make_week(count: int) -> None:
+    """주말 명령 1 — 문제 만들기: 검토 대기가 count개가 되게 모자란 만큼 만든다 (입력 없음, 자동 실행 가능 #78)."""
     from chagok.generate import load_examples
     from chagok.search import make_find
 
@@ -352,10 +349,14 @@ def weekend(count: int) -> None:
                 f" · 문제당 {ops['seconds_per_question']:.0f}초 · 다시 만든 비율 {ops['regenerate_rate']:.2f}"
                 f" · 다시 찾은 비율 {ops['research_rate']:.2f}"
             )
-    else:
-        graph = build_graph(lambda q: [], [], client, conn)  # 이어가기만: 검색·생성은 안 씀
+    print(f"검토 대기 {len(pending(conn))}개")
 
-    todo = pending(conn)[: count or None]  # 정한 개수만 검토, 나머지는 다음에
+
+def review_week(count: int = 0) -> None:
+    """주말 명령 2 — 검토: 대기 문제를 터미널에서 하나씩 승인/반려. count개만 (0이면 전부), 나머지는 다음에."""
+    conn = db.connect()
+    graph = build_graph(lambda q: [], [], Meter(anthropic.Anthropic()), conn)  # 이어가기만: 검색·생성은 안 씀
+    todo = pending(conn)[: count or None]
     for i, q in enumerate(todo, start=1):
         print(f"\n[{i}/{len(todo)}] {q['concept']}\n질문: {q['question']}\n모범 답안: {q['answer']}\n채점 포인트: {' / '.join(q['points'])}")
         answer = ""
@@ -469,7 +470,10 @@ def self_test() -> None:
 
 
 if __name__ == "__main__":
-    # 주말 명령: uv run --env-file .env python -m chagok.graph [검토할 개수, 기본 5]
+    # 주말 명령: uv run --env-file .env python -m chagok.graph [make|review] [개수]
+    #           make [개수, 기본 5]: 문제 만들기만 (자동 실행용, #78)
+    #           review [개수, 기본 전부]: 대기 문제 검토만
+    #           명령 없이 [개수, 기본 5]: 만들고 바로 검토
     #           --test: 자체 시험만 (API 없이, 시험용 브랜치)
     import sys
 
@@ -477,4 +481,10 @@ if __name__ == "__main__":
     if "--test" in sys.argv:
         print("OK")
         sys.exit()
-    weekend(int(sys.argv[1]) if sys.argv[1:] else 5)
+    args = sys.argv[1:]
+    cmd = args.pop(0) if args and args[0] in ("make", "review") else ""
+    n = int(args[0]) if args else (0 if cmd == "review" else 5)
+    if cmd != "review":
+        make_week(n)
+    if cmd != "make":
+        review_week(n)

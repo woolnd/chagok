@@ -25,7 +25,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from chagok.store import ROOT
 
-MODEL = "claude-haiku-5-5"  # 생성 모델. "claude-"로 시작하면 Claude, 아니면 자체 모델(vLLM에 띄운 모델 이름) (#66)
+MODEL = "gemma-4-e4b-q4"  # 생성 모델. "claude-"로 시작하면 Claude, 아니면 자체 모델(Ollama·vLLM에 띄운 모델 이름) (#66). 운영은 맥북 Ollama Q4 (#78)
 FALLBACK_MODEL = "claude-haiku-5-5"  # 자체 모델이 실패하면 쓰는 대체 경로
 MAX_TOKENS = 16000
 VLLM_MAX_TOKENS = 2000  # 자체 모델 출력 한도. 서버 --max-model-len 8192 = 입력 + 출력이라 작게, 문제 하나는 수백 토큰 (#68)

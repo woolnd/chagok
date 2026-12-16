@@ -109,6 +109,8 @@ graph LR
 ```bash
 uv sync
 uv run --env-file .env python -m chagok.graph   # 주말: 문제 만들고 바로 검토 (a 승인 / r 반려 / s 나중에)
+uv run --env-file .env python -m chagok.graph make     # 만들기만 (주말 자동 실행)
+uv run --env-file .env python -m chagok.graph review   # 쌓인 문제 검토만
 ```
 
 평일 메일은 cron-job.org가 깨우는 GitHub Actions가 보낸다. `.env` 설정과 운영 구조는 [docs/operations.md](docs/operations.md)
