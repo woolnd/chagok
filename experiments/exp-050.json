@@ -1,0 +1,7 @@
+{
+  "name": "exp-050",
+  "changed": "질문 형식에 원인(왜 생기는지) 추가, 현상은 설명이나 원인만 (#76). 나머지 exp-048과 같음 (생성 gemma-4-e4b-q4, 맥북 Ollama -np 1)",
+  "wiki_on": true,
+  "workers": 4,
+  "gen_model": "gemma-4-e4b-q4"
+}
