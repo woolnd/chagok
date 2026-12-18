@@ -1,13 +1,5 @@
-"""검색 루프 판단: 후보 조각으로 문제를 만들 수 있는지 AI가 보고, 출제 조각이 든 조각 묶음 하나를 정한다.
-
-흐름
-    이름표 + 후보 조각 (출제 조각 + 앞뒤, 다시 찾으면 검색 3개를 더함)
-      → judge: AI가 조각마다 관련 있나 + 묶음 + 개념인가 (부족하면 새 검색어) → 줄여 쓴 id 맞추기 → Judgment
-    다시 찾기 루프는 graph의 search·judge 노드 (최대 MAX_RETRIES번, 그래도 부족하면 노트 부족)
-
-규칙 (기획서 처음 값)
-    - 부족하면 검색어를 바꿔 다시 찾는다. 최대 2번. 그래도 부족하면 "노트가 부족한 개념"
-    - 지표: 문맥 정밀도 = 관련 있는 조각 수 ÷ 찾아온 조각 수 (AI 판정, 계산은 코드)
+"""검색 후 판단: 찾아온 조각으로 문제를 만들 수 있는지 AI가 보고, 이번에 문제를 낼 조각이 든 조각 묶음 하나를 정한다.
+하나의 주제로 하나의 질문을 하기 위해서 관련된 조각을 묶어서 사용한다.
 """
 
 import anthropic
@@ -18,6 +10,7 @@ from chagok.generate import READER, ask_claude, format_chunks, tag
 RETRIEVE_MODEL = "claude-haiku-5-5"
 MAX_RETRIES = 2  # 처음 1번 + 다시 찾기 2번 = 최대 3번 검색
 
+# 검색 판단 프롬프트
 RETRIEVE_SYSTEM = f"""<role>
 너는 복습 문제를 만들기 전에 노트 조각을 살펴보는 검토자다. 개념 하나와 검색으로 찾아온 노트 조각들을 보고 세 가지를 판단한다.
 </role>
@@ -50,58 +43,74 @@ RETRIEVE_SYSTEM = f"""<role>
 class ChunkJudge(BaseModel):
     """조각 하나의 관련 판정."""
 
-    id: str  # 조각 id (출처)
-    relevant: bool  # 이 개념을 설명하는 내용이 있나 (문맥 정밀도)
+    id: str  # 조각 id
+    relevant: bool  # 개념을 설명할 수 있는 내용이 있는지
 
 
 class Judgment(BaseModel):
     """조각들 판단 결과. 충분하지 않으면 빠진 것과 새 검색어."""
 
     chunks: list[ChunkJudge]
-    bundles: list[list[str]]  # 조각 묶음: 한 질문으로 같이 물을 수 있는 조각 id 1~3개
-    enough: bool  # 조각 묶음이 하나라도 있나
-    missing: str  # 빠진 내용 (충분하면 빈 문자열)
-    new_query: str  # 다시 찾을 검색어 (충분하면 빈 문자열)
-    is_concept: bool  # 문제 하나를 낼 만한 독립된 개념인가 (아니면 다시 찾지 않음)
+    bundles: list[list[str]]  # 조각 묶음
+    enough: bool  # 조각 묶음 존재 여부 (문제 출제에 충분한지)
+    missing: str  # 빠진 내용
+    new_query: str  # 다시 찾을 검색어
+    is_concept: bool  # 문제를 출제할 만한 개념이 되는가
 
     @property
     def precision(self) -> float:
-        """문맥 정밀도: 관련 있는 조각 수 ÷ 조각 수."""
+        """문맥 정밀도: 후보 조각 중 개념을 설명하는 조각의 비율"""
         return sum(c.relevant for c in self.chunks) / len(self.chunks)
 
 
-def judge(concept: str, chunks: list[dict], client: anthropic.Anthropic, target: str) -> Judgment:
-    """이름표 + 후보 조각 → AI → Judgment. 묶음은 출제 조각(target)이 든 것 하나만 남긴다.
+def judge(
+    concept: str, chunks: list[dict], client: anthropic.Anthropic, target: str
+) -> Judgment:
+    """이름표 + 후보 조각 → AI → Judgment. 이미 정해진 출제 조각(target)을 혼자 낼지 다른 조각과 묶을지 판단하고, 그 묶음 하나만 남긴다."""
 
-    AI가 조각을 빼먹거나 id를 줄여 쓸 수 있어 코드로 맞춘다:
-    - id가 없으면 마지막 소제목이 같은 조각으로, 그래도 없으면 버림
-    - chunks: 후보마다 하나씩 (빠진 조각은 관련 없음) → 정밀도의 분모 = 후보 수
-    - bundles: 한 조각은 한 묶음에만. 출제 조각이 든 묶음이 없으면, 출제 조각이 관련 있을 때 그 조각 하나로
-    """
+    # user 프롬프트
     user = (
         f"{tag('concept', concept)}\n\n{tag('note_chunks', format_chunks(chunks))}\n\n"
         f'위 노트 조각으로 "{concept}" 조각 묶음을 정하라.\n묶음은 하나만, 출제 조각 [{target}]을 반드시 넣는다.'
     )
-    j = ask_claude(client, RETRIEVE_MODEL, RETRIEVE_SYSTEM, user, Judgment, f"{concept}: 검색 판단")
 
-    ids = [ch["id"] for ch in chunks]
-    tail = {i.split(" > ")[-1]: i for i in ids}
+    j = ask_claude(
+        client, RETRIEVE_MODEL, RETRIEVE_SYSTEM, user, Judgment, f"{concept}: 검색 판단"
+    )
+
+    ids = [c["id"] for c in chunks]  # 후보 조각들의 전체 id 목록
+    tail = {
+        i.split(" > ")[-1]: i for i in ids
+    }  # AI가 id를 소제목만 줄여 써도 복원할 수 있게 {소제목: 전체 id} 매핑표 생성
 
     def match(i: str) -> str | None:
+        # AI가 준 id가 그대로 있으면 반환하고, 줄여 썼거나 일부가 다르면 마지막 소제목으로 전체 id를 복원 (못 찾으면 None)
         return i if i in ids else tail.get(i.split(" > ")[-1].strip())
 
-    relevant = {match(c.id) for c in j.chunks if c.relevant}
-    j.chunks = [ChunkJudge(id=i, relevant=i in relevant) for i in ids]
+    relevant = {
+        match(c.id) for c in j.chunks if c.relevant
+    }  # AI가 관련 있음으로 본 조각들의 전체 id만 복원해 집합으로 모음
+    j.chunks = [
+        ChunkJudge(id=i, relevant=i in relevant) for i in ids
+    ]  # 후보 조각 전체(ids) 기준으로 목록을 재구성 (AI가 빼먹은 조각은 관련 없음으로 처리해 정밀도 분모를 맞춤)
+
     used, bundles = set(), []
+
     for g in j.bundles:
+        # id 복원 후 중복 제거, 존재하지 않는 조각(None)과 앞선 묶음에 이미 쓴 조각 제외
         g = [m for m in dict.fromkeys(match(i) for i in g) if m and m not in used]
         if g:
             used.update(g)
             bundles.append(g)
-    j.bundles = [g for g in bundles if target in g][:1] or ([[target]] if target in relevant else [])
-    j.enough = j.enough and bool(j.bundles)
-    return j
 
+    # target(출제 조각)이 포함된 첫 번째 묶음 1개만 남김. 없으면 target이 관련 있을 때만 단독 묶음 생성, 아니면 빈 리스트
+    j.bundles = [g for g in bundles if target in g][:1] or (
+        [[target]] if target in relevant else []
+    )
+    j.enough = j.enough and bool(
+        j.bundles
+    )  # AI가 충분하다고(True) 판단했더라도 최종 묶음이 비어 있으면 False로 보정
+    return j
 
 if __name__ == "__main__":
     # API 없이 가짜 AI로: 줄여 쓴 id 맞추기, 빠진 조각은 관련 없음, 출제 조각이 든 묶음 하나만 (실행: uv run python -m chagok.retrieve_judge)
