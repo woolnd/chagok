@@ -16,11 +16,11 @@ import json
 import time
 from pathlib import Path
 
-import chagok.check
 import chagok.generate
+import chagok.generate_judge
 import chagok.grade
 import chagok.graph as graph_mod
-import chagok.retrieve
+import chagok.retrieve_judge
 import chagok.wiki
 from chagok.ops import PRICES, record_run
 from chagok.store import ROOT
@@ -56,8 +56,8 @@ def load_config(path: Path) -> dict:
     for key in ("gen_model", "check_model", "retrieve_model", "grade_model"):
         assert cfg[key] in PRICES, f"가격표(ops.PRICES)에 없는 모델: {cfg[key]}"
     chagok.generate.MODEL = cfg["gen_model"]
-    chagok.check.CHECK_MODEL = cfg["check_model"]
-    chagok.retrieve.RETRIEVE_MODEL = cfg["retrieve_model"]
+    chagok.generate_judge.CHECK_MODEL = cfg["check_model"]
+    chagok.retrieve_judge.RETRIEVE_MODEL = cfg["retrieve_model"]
     chagok.grade.GRADE_MODEL = cfg["grade_model"]
     chagok.wiki.WIKI_ON = cfg["wiki_on"]
     return cfg
@@ -151,7 +151,7 @@ if __name__ == "__main__":
     from chagok.generate import EXAMPLES, load_examples
     from chagok.grade import grade, load_labeled
     from chagok.ops import Meter, summary
-    from chagok.search import first_hit_rank, make_find
+    from chagok.retrieve import first_hit_rank, make_find
     from chagok.store import same_chunk
     from chagok.wiki import key_points
 
@@ -181,7 +181,7 @@ if __name__ == "__main__":
         concepts = [c for pair in zip(concepts[:half], concepts[half:]) for c in pair] + concepts[2 * half:]
     print(f"{cfg['name']} · {cfg['changed']} · 개념 {len(concepts)}개")
 
-    # 3. 검색 점수 (전체 노트로, 실제로 문제를 만들 때와 같은 조건. search.py 평가(노트 16개 고정)와는 다른 숫자)
+    # 3. 검색 점수 (전체 노트로, 실제로 문제를 만들 때와 같은 조건. retrieve.py 평가(노트 16개 고정)와는 다른 숫자)
     find, chunks = make_find(cfg["top_k"], cfg["rerank_keep"], cfg["ef_search"])
     ranks = [first_hit_rank([ch["id"] for ch in find(c["concept"])], c["answers"].split(";")) for c in concepts]
     search_result = {

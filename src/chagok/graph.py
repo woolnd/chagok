@@ -32,13 +32,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from chagok import db
-from chagok.check import MAX_RETRIES as CHECK_RETRIES
-from chagok.check import check, feedback
+from chagok.generate_judge import MAX_RETRIES as CHECK_RETRIES
+from chagok.generate_judge import check, feedback
 from chagok.generate import Question, generate
 from chagok.grade import REASONS
 from chagok.ops import Meter, record_run, summary
-from chagok.retrieve import MAX_RETRIES as RETRIEVE_RETRIES
-from chagok.retrieve import judge
+from chagok.retrieve_judge import MAX_RETRIES as RETRIEVE_RETRIES
+from chagok.retrieve_judge import judge
 from chagok.store import same_chunk
 from chagok.wiki import SKIP, load_index, mark_asked, mark_skipped, page_path, page_sources, wiki_page
 
@@ -325,7 +325,7 @@ def review(qid: int, ok: bool, reason: str, graph, conn: psycopg.Connection) -> 
 def make_week(count: int) -> None:
     """주말 명령 1 — 문제 만들기: 검토 대기가 count개가 되게 모자란 만큼 만든다 (입력 없음, 자동 실행 가능 #78)."""
     from chagok.generate import load_examples
-    from chagok.search import make_find
+    from chagok.retrieve import make_find
 
     conn = db.connect()
     db.setup(conn)
@@ -379,8 +379,8 @@ def self_test() -> None:
     from pathlib import Path
     from types import SimpleNamespace
 
-    from chagok.check import SentenceCheck, Verdict
-    from chagok.retrieve import ChunkJudge, Judgment
+    from chagok.generate_judge import SentenceCheck, Verdict
+    from chagok.retrieve_judge import ChunkJudge, Judgment
 
     me = sys.modules[__name__]
     real = {k: getattr(me, k) for k in ("judge", "generate", "check", "mark_asked", "mark_skipped", "load_index", "page_sources", "page_path")}

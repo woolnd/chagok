@@ -89,10 +89,10 @@ def feedback(verdict: Verdict) -> str:
 
 if __name__ == "__main__":
     # 내 판정과 맞는지: eval/review_examples.md를 검사 AI에 돌려 근거·형식 일치율
-    # 실행: uv run --env-file .env python -m chagok.check
+    # 실행: uv run --env-file .env python -m chagok.generate_judge
     from chagok.generate import EXAMPLES
     from chagok.grade import load_labeled
-    from chagok.search import load_store
+    from chagok.retrieve import load_store
     from chagok.store import same_chunk
 
     # 판정·feedback은 API 없이 먼저 확인

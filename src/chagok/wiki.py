@@ -431,7 +431,7 @@ if __name__ == "__main__":
     import tempfile
     from types import SimpleNamespace
 
-    from chagok.search import make_find
+    from chagok.retrieve import make_find
 
     def fake_ai(output):  # 가짜 Claude: 늘 같은 출력
         parse = lambda **_: SimpleNamespace(stop_reason="end_turn", parsed_output=output)  # noqa: E731

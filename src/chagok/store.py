@@ -127,7 +127,7 @@ if __name__ == "__main__":
 
     from transformers import AutoTokenizer
 
-    from chagok.search import RERANK_MAX_LEN, RERANK_MODEL, load_store
+    from chagok.retrieve import RERANK_MAX_LEN, RERANK_MODEL, load_store
 
     chunks = ingest()
     saved, tokens, index = load_store()

@@ -203,7 +203,7 @@ if __name__ == "__main__":
     # 내 판정과 일치율 (실행: uv run --env-file .env python -m chagok.grade)
     from chagok import db
     from chagok.generate import EXAMPLES
-    from chagok.search import load_store
+    from chagok.retrieve import load_store
     from chagok.store import same_chunk
     from chagok.wiki import key_points
 

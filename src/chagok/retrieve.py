@@ -1,128 +1,199 @@
-"""검색 루프 판단: 후보 조각으로 문제를 만들 수 있는지 AI가 보고, 출제 조각이 든 조각 묶음 하나를 정한다.
+"""검색: 검색어 하나로 노트 조각을 찾아온다.
 
-흐름
-    이름표 + 후보 조각 (출제 조각 + 앞뒤, 다시 찾으면 검색 3개를 더함)
-      → judge: AI가 조각마다 관련 있나 + 묶음 + 개념인가 (부족하면 새 검색어) → 줄여 쓴 id 맞추기 → Judgment
-    다시 찾기 루프는 graph의 search·judge 노드 (최대 MAX_RETRIES번, 그래도 부족하면 노트 부족)
-
-규칙 (기획서 처음 값)
-    - 부족하면 검색어를 바꿔 다시 찾는다. 최대 2번. 그래도 부족하면 "노트가 부족한 개념"
-    - 지표: 문맥 정밀도 = 관련 있는 조각 수 ÷ 찾아온 조각 수 (AI 판정, 계산은 코드)
+검색어를 BM25와 벡터로 각각 찾아 → RRF로 합쳐 상위 10개로 줄이고 → 리랭커로 3개만 남긴다
 """
 
-import anthropic
-from pydantic import BaseModel
+import json
+import math
+from collections import Counter
 
-from chagok.generate import READER, ask_claude, format_chunks, tag
+import faiss
+from kiwipiepy import Kiwi
+from sentence_transformers import CrossEncoder, SentenceTransformer
 
-RETRIEVE_MODEL = "claude-haiku-5-5"
-MAX_RETRIES = 2  # 처음 1번 + 다시 찾기 2번 = 최대 3번 검색
+from chagok.store import (
+    EF_SEARCH,
+    EMBED_MODEL,
+    HNSW_M,
+    ROOT,
+    STORE,
+    same_chunk,
+    tokenize,
+)
 
-RETRIEVE_SYSTEM = f"""<role>
-너는 복습 문제를 만들기 전에 노트 조각을 살펴보는 검토자다. 개념 하나와 검색으로 찾아온 노트 조각들을 보고 세 가지를 판단한다.
-</role>
+TOP_K = 10  # 1단계 검색에서 상위 몇 개 조각을 후보로 가져올지
+RRF_K = 60  # RRF 점수 계산 시 상위권 순위 격차를 완화하는 기준값
+RERANK_MODEL = (
+    "BAAI/bge-reranker-v2-m3"  # 검색어와 조각을 나란히 읽고 재채점하는 리랭크 모델
+)
+RERANK_KEEP = 3  # 리랭크 후 최종적으로 남길 조각 개수
+RERANK_MAX_LEN = 1024  # 검색어와 조각을 합친 토큰 수 상한
 
-<context>
-{READER}
-네가 묶은 조각만 다음 단계에서 문제의 근거가 된다.
-</context>
-
-<criteria>
-- 관련: 조각마다 이 개념을 설명하는 내용이 있는지 본다. 이름만 스치듯 나오면 관련 없음이다.
-- 조각 묶음: 한 질문으로 같이 물을 수 있는 조각끼리 묶는다. 묶음 하나가 질문 하나다. 질문은 쓰지 않고 조각만 묶는다.
-  - 묶음마다 조각은 1~3개다. 이어져야 설명되는 조각, 소제목 때문에 나뉜 한 설명은 같은 묶음에 넣는다.
-  - 같은 개념의 다른 면은 다른 묶음에 넣는다. 한 질문이 두 가지를 묻지 않게 한다.
-  - 이 개념이나 그 구성 요소를 설명하는 조각만 넣는다. 한두 줄 언급뿐인 조각은 뺀다.
-  - 한 조각은 한 묶음에만 넣는다. 묶음은 최대 2개다.
-  - 묶음마다 노트 내용만으로 서술형 문제 하나와 모범 답안을 쓸 수 있어야 한다. 묶음이 하나라도 있으면 충분하다.
-- 독립된 개념: 이 이름이 서술형 문제 하나를 낼 만한 독립된 개념인지 본다. 다른 개념을 설명하는 중에 나오는 부품·용어면 개념이 아니다. 예: "긍정적 예", "점수", "<eos>"는 개념이 아니다. "임계값", "패딩"은 개념이다.
-</criteria>
-
-<output>
-1. 조각마다 관련 있음과 없음을 쓴다. <note_chunks>는 "출처:" 줄로 시작하는 덩어리 하나가 조각 하나다. 조각 수만큼만 판정하고, id는 출처를 그대로 쓴다.
-2. 조각 묶음을 쓴다.
-3. 충분한지 쓴다.
-4. 충분하지 않으면 무엇이 빠졌는지 짧게 쓰고, 노트에서 그 내용을 찾을 새 검색어를 하나 쓴다. 새 검색어는 노트에 나올 법한 용어로, 개념 이름을 다르게 부르거나 더 구체적으로 좁힌 것이다.
-5. 독립된 개념인지 쓴다. 개념이 아니면 충분하지 않은 것으로 보고, 새 검색어는 비운다.
-</output>"""
+# BM25 기본 값: K1 = 같은 단어가 여러 번 나올 때 점수가 완만하게 오르도록 조절, B = 긴 조각의 점수를 깎는 정도
+BM25_K1 = 1.5
+BM25_B = 0.75
 
 
-class ChunkJudge(BaseModel):
-    """조각 하나의 관련 판정."""
-
-    id: str  # 조각 id (출처)
-    relevant: bool  # 이 개념을 설명하는 내용이 있나 (문맥 정밀도)
-
-
-class Judgment(BaseModel):
-    """조각들 판단 결과. 충분하지 않으면 빠진 것과 새 검색어."""
-
-    chunks: list[ChunkJudge]
-    bundles: list[list[str]]  # 조각 묶음: 한 질문으로 같이 물을 수 있는 조각 id 1~3개
-    enough: bool  # 조각 묶음이 하나라도 있나
-    missing: str  # 빠진 내용 (충분하면 빈 문자열)
-    new_query: str  # 다시 찾을 검색어 (충분하면 빈 문자열)
-    is_concept: bool  # 문제 하나를 낼 만한 독립된 개념인가 (아니면 다시 찾지 않음)
-
-    @property
-    def precision(self) -> float:
-        """문맥 정밀도: 관련 있는 조각 수 ÷ 조각 수."""
-        return sum(c.relevant for c in self.chunks) / len(self.chunks)
+def load_store() -> tuple[list[dict], list[list[str]], faiss.Index]:
+    """store/에 저장된 조각 원본, BM25 단어 목록, FAISS 인덱스를 불러온다."""
+    chunks = json.loads((STORE / "chunks.json").read_text(encoding="utf-8"))
+    tokens = json.loads((STORE / "bm25_tokens.json").read_text(encoding="utf-8"))
+    index = faiss.read_index(str(STORE / "faiss.index"))
+    return chunks, tokens, index
 
 
-def judge(concept: str, chunks: list[dict], client: anthropic.Anthropic, target: str) -> Judgment:
-    """이름표 + 후보 조각 → AI → Judgment. 묶음은 출제 조각(target)이 든 것 하나만 남긴다.
+def bm25_scores(query: list[str], docs: list[list[str]]) -> list[float]:
+    """키워드가 얼마나 비슷한지 조각마다 BM25 기본 공식으로 점수를 측정한다 -> idf(희귀도) × tf(빈도, 상승폭 완화) × 문서 길이 보정을 단어마다 더한다.
 
-    AI가 조각을 빼먹거나 id를 줄여 쓸 수 있어 코드로 맞춘다:
-    - id가 없으면 마지막 소제목이 같은 조각으로, 그래도 없으면 버림
-    - chunks: 후보마다 하나씩 (빠진 조각은 관련 없음) → 정밀도의 분모 = 후보 수
-    - bundles: 한 조각은 한 묶음에만. 출제 조각이 든 묶음이 없으면, 출제 조각이 관련 있을 때 그 조각 하나로
+    [BM25 기본 공식]
+    idf = log((전체 문서 수 - 단어 포함 문서 수 + 0.5) / (단어 포함 문서 수 + 0.5) + 1)
+    점수 = idf * tf * (K1 + 1) / (tf + K1 * (1 - B + B * 조각 길이 / 평균 길이))
     """
-    user = (
-        f"{tag('concept', concept)}\n\n{tag('note_chunks', format_chunks(chunks))}\n\n"
-        f'위 노트 조각으로 "{concept}" 조각 묶음을 정하라.\n묶음은 하나만, 출제 조각 [{target}]을 반드시 넣는다.'
-    )
-    j = ask_claude(client, RETRIEVE_MODEL, RETRIEVE_SYSTEM, user, Judgment, f"{concept}: 검색 판단")
+    N = len(docs)  # 전체 문서 수
+    avg_len = sum(len(d) for d in docs) / N  # 문서 평균 길이
+    n = Counter(w for d in docs for w in set(d))  # 각 단어가 포함된 문서 수
 
-    ids = [ch["id"] for ch in chunks]
-    tail = {i.split(" > ")[-1]: i for i in ids}
+    scores = []
+    for d in docs:
+        tf = Counter(d)  # 이 문서 안에서 각 단어가 나온 횟수
+        score = 0.0
+        for q in query:
+            if q in tf:
+                idf = math.log((N - n[q] + 0.5) / (n[q] + 0.5) + 1)
+                score += idf * tf[q] * (BM25_K1 + 1) / (tf[q] + BM25_K1 * (1 - BM25_B + BM25_B * len(d) / avg_len))
+        scores.append(score)
+    return scores
 
-    def match(i: str) -> str | None:
-        return i if i in ids else tail.get(i.split(" > ")[-1].strip())
 
-    relevant = {match(c.id) for c in j.chunks if c.relevant}
-    j.chunks = [ChunkJudge(id=i, relevant=i in relevant) for i in ids]
-    used, bundles = set(), []
-    for g in j.bundles:
-        g = [m for m in dict.fromkeys(match(i) for i in g) if m and m not in used]
-        if g:
-            used.update(g)
-            bundles.append(g)
-    j.bundles = [g for g in bundles if target in g][:1] or ([[target]] if target in relevant else [])
-    j.enough = j.enough and bool(j.bundles)
-    return j
+def search(
+    query: str,
+    kiwi: Kiwi,
+    model: SentenceTransformer,
+    chunks: list[dict],
+    tokens: list[list[str]],
+    index: faiss.Index,
+    k: int = TOP_K,
+) -> list[dict]:
+    """BM25 상위 k개 + 벡터 상위 k개를 RRF로 합쳐 최종 상위 k개 조각을 추린다.
+
+    RRF(Reciprocal Rank Fusion): 서로 다른 검색기가 매긴 등수의 역수를 더해 하나로 합치는 방법.
+    BM25 점수와 벡터 유사도는 단위와 범위가 달라 단순 합산이 불가능하므로,
+    점수 대신 등수를 기준으로 `1 / (RRF_K + 등수)`를 더해 공정하게 결합한다.
+    """
+    scores = bm25_scores(tokenize(kiwi, query), tokens)
+    bm25_ids = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[
+        :k
+    ]  # 상위 등수 k만큼 인덱스 정리
+    _, vector_ids = index.search(
+        model.encode([query], normalize_embeddings=True), k
+    )  # 상위 k개 검색
+
+    rrf = {}
+    # index.search()는 2차원으로 돌려주기에 [0]
+    # bm25 상위 전체 리스트, vector 상위 전체 리스트를 돌면서 조각마다 순위를 rrf로 측정한다
+    for ranking in (bm25_ids, vector_ids[0].tolist()):
+        for rank, i in enumerate(ranking, start=1):
+            rrf[i] = rrf.get(i, 0.0) + 1 / (RRF_K + rank)
+    return [chunks[i] for i in sorted(rrf, key=lambda i: rrf[i], reverse=True)[:k]]
+
+
+def rerank(
+    query: str, found: list[dict], reranker: CrossEncoder, keep: int = RERANK_KEEP
+) -> list[dict]:
+    """리랭커가 (검색어, 조각)을 읽고 점수를 매겨 다시 정렬하여 상위 keep개만 남긴다.
+    BM25·벡터는 검색어와 조각을 따로 보고 비교하지만, 리랭커는 둘을 같이 읽어서 더 정확하다.
+    """
+    scores = reranker.predict([(query, chunk["text"]) for chunk in found])
+    order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:keep]
+
+    return [found[i] for i in order]
+
+
+def make_find(top_k: int = TOP_K, keep: int = RERANK_KEEP, ef_search: int = EF_SEARCH):
+    """store/ 와 모델을 미리 불러와, 검색어로 리랭크된 조각을 찾는 find 함수를 반환한다."""
+    chunks, tokens, index = load_store()
+    index.hnsw.efSearch = ef_search
+    kiwi, model = Kiwi(), SentenceTransformer(EMBED_MODEL)
+    reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
+
+    # 클로저로 무거운 모델과 데이터를 미리 올려두고, 질문이 들어올 때마다 가볍게 검색한다.
+    def find(query: str) -> list[dict]:
+        return rerank(
+            query,
+            search(query, kiwi, model, chunks, tokens, index, k=top_k),
+            reranker,
+            keep,
+        )
+
+    return find, chunks
+
+
+def first_hit_rank(ids: list[str], answers: list[str]) -> int | None:
+    """검색 성능 평가를 위해 정답 조각을 처음 맞힌 등수(1부터)를 반환한다. 못 맞히면 None."""
+    for rank, chunk_id in enumerate(ids, start=1):
+        if same_chunk(chunk_id, answers):
+            return rank
+    return None
 
 
 if __name__ == "__main__":
-    # API 없이 가짜 AI로: 줄여 쓴 id 맞추기, 빠진 조각은 관련 없음, 출제 조각이 든 묶음 하나만 (실행: uv run python -m chagok.retrieve)
-    from types import SimpleNamespace
+    # 평가 (실행: uv run python -m chagok.retrieve)
+    # 평가셋 개념 50개로 Recall@k·MRR(RRF 10개, 리랭크 후 3개), HNSW와 전부 비교(IndexFlatIP)가 겹치는 비율
+    # 노트가 늘어도 같은 조건이게 평가셋을 고정한 노트 16개(EVAL_UNTIL까지)만으로 잰다
+    import csv
 
-    def fake_ai(output):
-        parse = lambda **_: SimpleNamespace(stop_reason="end_turn", parsed_output=output)  # noqa: E731
-        return SimpleNamespace(messages=SimpleNamespace(parse=parse))
+    EVAL_UNTIL = "2026-12-03"
+    assert same_chunk("a.md#제목 > 1. 소제목", ["a.md#제목 > 1. 소제목 > 세부"])
+    assert not same_chunk("a.md#제목 > 1. 소제목", ["a.md#제목 > 10. 다른 소제목"])
 
-    ids = ["n.md#T > 1. 가 > 소제목A", "n.md#T > 1. 가 > 소제목B", "n.md#T > 2. 나"]
-    chunks = [{"id": i, "text": ""} for i in ids]
-    rest = dict(enough=True, missing="", new_query="", is_concept=True)
+    chunks, tokens, index = load_store()
+    keep = [i for i, ch in enumerate(chunks) if ch["date"] <= EVAL_UNTIL]
+    vectors = index.reconstruct_n(0, index.ntotal)[keep]
+    chunks, tokens = [chunks[i] for i in keep], [tokens[i] for i in keep]
+    index = faiss.IndexHNSWFlat(index.d, HNSW_M, faiss.METRIC_INNER_PRODUCT)
+    index.hnsw.efSearch = EF_SEARCH
+    index.add(vectors)
+    exact = faiss.IndexFlatIP(index.d)
+    exact.add(vectors)
 
-    j = judge("x", chunks, fake_ai(Judgment(chunks=[ChunkJudge(id="소제목A", relevant=True)],
-                                            bundles=[["소제목A", "없는 것"], [ids[0]], ["2. 나"]], **rest)), ids[0])
-    assert [c.relevant for c in j.chunks] == [True, False, False] and j.bundles == [[ids[0]]] and j.enough
-    assert j.precision == 1 / 3
-    assert not judge("x", chunks, fake_ai(Judgment(chunks=[], bundles=[["없는 것"]], **rest)), ids[0]).enough
+    kiwi, model = Kiwi(), SentenceTransformer(EMBED_MODEL)
+    reranker = CrossEncoder(RERANK_MODEL, max_length=RERANK_MAX_LEN)
+    with open(ROOT / "eval" / "concepts.csv", encoding="utf-8") as f:
+        concepts = list(csv.DictReader(f))
+    n = len(concepts)
 
-    one = [ChunkJudge(id=ids[1], relevant=True)]
-    assert judge("x", chunks, fake_ai(Judgment(chunks=one, bundles=[[ids[0]], [ids[1], ids[2]]], **rest)), ids[2]).bundles == [[ids[1], ids[2]]]
-    assert judge("x", chunks, fake_ai(Judgment(chunks=one, bundles=[[ids[0]]], **rest)), ids[1]).bundles == [[ids[1]]]  # 묶음에 없어도 관련 있으면
-    assert not judge("x", chunks, fake_ai(Judgment(chunks=one, bundles=[[ids[0]]], **rest)), ids[2]).enough  # 관련도 없으면 부족
-    print("OK")
+    ranks, rerank_ranks, overlaps = {}, {}, []
+    for c in concepts:
+        answers = c["answers"].split(";")
+        found = search(c["concept"], kiwi, model, chunks, tokens, index)
+        ranks[c["id"]] = first_hit_rank([ch["id"] for ch in found], answers)
+        rerank_ranks[c["id"]] = first_hit_rank(
+            [ch["id"] for ch in rerank(c["concept"], found, reranker)], answers
+        )
+        v = model.encode([c["concept"]], normalize_embeddings=True)
+        overlaps.append(
+            len(set(index.search(v, TOP_K)[1][0]) & set(exact.search(v, TOP_K)[1][0]))
+            / TOP_K
+        )
+
+    def report(name: str, ranks: dict, ks: tuple[int, ...]) -> str:
+        recall = "  ".join(
+            f"R@{k} {sum(r is not None and r <= k for r in ranks.values()) / n:.2f}"
+            for k in ks
+        )
+        return (
+            f"{name}  {recall}  MRR {sum(1 / r for r in ranks.values() if r) / n:.3f}"
+        )
+
+    print(
+        f"개념 {n}개, 조각 {len(chunks)}개 (노트 {len({ch['file'] for ch in chunks})}개, {EVAL_UNTIL}까지)"
+    )
+    print(report(f"RRF {TOP_K}개   ", ranks, (1, 3, 5, 10)))
+    print(report(f"리랭크 {RERANK_KEEP}개", rerank_ranks, (1, 3)))
+    print(f"HNSW vs 전부 비교 겹침 {sum(overlaps) / n:.2f}")
+    misses = [
+        f"{c['id']}({c['concept']}):{rerank_ranks[c['id']] or '-'}"
+        for c in concepts
+        if rerank_ranks[c["id"]] != 1
+    ]
+    print("리랭크 후 1등 아님: " + (", ".join(misses) or "없음"))
