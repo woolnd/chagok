@@ -1,37 +1,15 @@
-"""운영 지표: 문제를 만들 때마다 비용(토큰)·걸린 시간·다시 만든 횟수를 기록한다.
-
-흐름
-    Meter(client)       Claude 클라이언트를 한 겹 감싼다. generate·check·judge는 그대로 두고,
-                        messages.parse를 부를 때마다 (모델, 입력 토큰, 출력 토큰)을 적어 둔다
-      │
-    generate_batch      실행마다: meter.start() → 시간 재기 → 그래프 실행 → record_run
-      │
-    runs 표             그래프 실행 하나 = 한 줄 (실패한 실행도. 비용은 들었으니까)
-      ▼
-    summary             요약 (이번에 만든 문제들): 문제당 비용, 문제당 걸린 시간, 다시 만든 비율, 다시 찾은 비율
-
-규칙 (기획서 정량 평가 "운영")
-    - 문제당 비용, 걸린 시간, 다시 만든 비율 — 실행 기록 — 코드로 계산
-    - 실험 보고서의 "문제당 비용 | 걸린 시간" 칸에 쓴다
-    - 비용은 Anthropic 가격으로 계산한 추정값 (청구서 금액과 조금 다를 수 있음)
-
-캐시 토큰 (#58 프롬프트 캐싱)
-    response.usage 입력 토큰은 세 칸으로 나뉜다. 캐싱을 켜면 input_tokens만 세면 입력이 줄어든 것처럼 보임
-      input_tokens                  캐시 안 된 입력 (기본 가격)
-      cache_creation_input_tokens   캐시에 쓴 입력 (5분 캐시: 기본 가격 × 1.25)
-      cache_read_input_tokens       캐시에서 읽은 입력 (기본 가격 × 0.1 안팎)
-    → calls 한 줄 = (모델, 입력, 출력, 캐시 쓰기, 캐시 읽기)
-    → 전체 입력 = 세 칸의 합, 캐시 읽은 비율 = 캐시 읽기 ÷ 전체 입력 (캐시가 맞았는지 보는 지표)
+"""운영 지표: 문제를 만들 때마다 호출 토큰(비용)·걸린 시간·다시 만든 횟수를 runs 표에 기록하고, 문제당 값으로 요약한다.
+비용은 Anthropic 가격으로 계산한 추정값이라 청구서와 조금 다를 수 있고, 캐시 쓰기·읽기 토큰은 가격이 달라 따로 센다 (#58).
 """
 
 from contextvars import ContextVar  # 호출 기록을 실행(스레드)마다 따로 (#60 병렬)
 from datetime import date  # 실행한 날
 
 import psycopg  # Neon(Postgres) 연결 타입
-from langsmith import (
-    traceable,
-)  # Claude 호출을 LangSmith에 기록 (LANGSMITH_TRACING이 꺼져 있으면 아무 일 안 함)
+from langsmith import traceable  # Claude 호출을 LangSmith에 기록 (LANGSMITH_TRACING이 꺼져 있으면 아무 일 안 함)
 
+# response.usage의 입력 토큰은 세 칸: input_tokens(캐시 안 됨, 기본 가격), cache_creation_input_tokens(캐시 쓰기, ×1.25),
+# cache_read_input_tokens(캐시 읽기, ×0.1 안팎). 캐싱을 켜면 input_tokens만 세면 입력이 줄어든 것처럼 보여서 세 칸을 따로 센다
 # 모델별 100만 토큰당 가격 달러. 모델을 바꾸면 여기만 더한다
 # ponytail: Haiku 5.5는 입력 10만 토큰 넘는 요청이 더 비싸지만, 우리 요청은 그보다 훨씬 작아서 한 가격으로
 # (입력, 출력, 캐시 쓰기 5분, 캐시 읽기). 공식 가격표 2026-12-08 확인 (#58)
@@ -42,23 +20,14 @@ PRICES = {
 
 
 class Meter:
-    """client를 감싸 messages.parse 호출마다 토큰을 적는 기록기.
-
-    쓰는 법:
-        meter = Meter(anthropic.Anthropic())
-        build_graph(find, examples, meter, conn)   # client 자리에 meter
-        meter.calls  → [("claude-haiku-5-5", 3120, 410, 0, 2600), ...]   # (모델, 입력, 출력, 캐시 쓰기, 캐시 읽기)
-
-    - self.messages = self 로 두면 meter.messages.parse(...)가 아래 parse를 부른다
-    - parse는 진짜 client.messages.parse를 그대로 불러 결과를 돌려주고, response.usage만 적는다
-    - calls는 실행(스레드)마다 따로 (#60 병렬): 실행을 시작할 때 start()로 새 목록을 만들면,
-      LangGraph 노드·LangSmith 기록이 contextvars를 복사해도 같은 목록에 쌓인다. start() 없이 쓰면 LookupError
+    """client를 감싸 messages.parse 호출마다 (모델, 입력, 출력, 캐시 쓰기, 캐시 읽기) 토큰을 적는 기록기.
+    generate·check·judge 코드는 그대로 두고 client 자리에 meter만 넣는다. calls는 실행(스레드)마다 따로라 start()를 먼저 불러야 한다 (#60).
     """
 
     def __init__(self, client):
         self.client = client
-        self.messages = self
-        self._calls = ContextVar(f"calls-{id(self)}")
+        self.messages = self  # meter.messages.parse(...)가 아래 parse를 부르게
+        self._calls = ContextVar(f"calls-{id(self)}")  # 실행마다 따로 (LangGraph·LangSmith가 contextvars를 복사해도 같은 목록에 쌓임)
 
     def start(self) -> None:
         """실행 시작: 이 스레드의 호출 목록을 새로 만든다."""
@@ -79,11 +48,8 @@ class Meter:
 
 
 def cost(calls: list[tuple[str, int, int, int, int]], cache: bool = True) -> float:
-    """호출 목록 → 달러. 모델마다 PRICES의 (입력, 출력, 캐시 쓰기, 캐시 읽기) 가격 × 토큰 / 1,000,000을 더한다.
-
-    - cache=False: 캐시 쓰기·읽기 토큰도 보통 입력 가격으로 = 캐시가 없었으면 냈을 돈.
-      캐시는 토큰 수를 바꾸지 않고 가격만 바꾸므로, 같은 실행을 두 가격으로 비교하면
-      개념 수·다시 만들기에 흔들리지 않는 캐시 절감률이 나온다 (#58)
+    """호출 목록을 달러로 계산한다: 모델별 PRICES (입력, 출력, 캐시 쓰기, 캐시 읽기) × 토큰 ÷ 1,000,000.
+    cache=False면 캐시 토큰도 입력 가격으로 쳐서 캐시가 없었으면 냈을 돈을 구한다 (같은 실행의 캐시 절감률 비교용, #58).
     """
     total = 0.0
     for model, *tokens in calls:
@@ -95,18 +61,13 @@ def cost(calls: list[tuple[str, int, int, int, int]], cache: bool = True) -> flo
 
 def record_run(conn: psycopg.Connection, thread: str, concept: str, result: str, out: dict,
                calls: list[tuple[str, int, int, int, int]], seconds: float) -> None:
-    """그래프 실행 하나를 runs에 한 줄로 넣는다.
-
-    - out: graph.invoke 결과 (State). search_tries·generate_tries가 없으면 0
-    - calls: 이 실행 동안 meter.calls에 쌓인 것
-    - input_tokens 칸은 캐시 안 된 입력만, 캐시 쓰기·읽기는 따로 (#58)
-    """
+    """그래프 실행 하나를 runs에 한 줄로 넣는다 (out은 graph 결과 State, calls는 이 실행의 meter.calls)."""
     conn.execute(
         "INSERT INTO runs (thread, concept, result, search_tries, generate_tries, "
         "calls, input_tokens, output_tokens, cost, seconds, created, cache_write_tokens, cache_read_tokens, "
         "cost_no_cache) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (thread, concept, result, out.get("search_tries", 0), out.get("generate_tries", 0), len(calls),
-         sum(c[1] for c in calls), sum(c[2] for c in calls),  # 입력·출력 토큰 합
+         sum(c[1] for c in calls), sum(c[2] for c in calls),  # 입력(캐시 안 된 것만)·출력 토큰 합
          cost(calls), seconds, date.today().isoformat(),
          sum(c[3] for c in calls), sum(c[4] for c in calls),  # 캐시 쓰기·읽기 합
          cost(calls, cache=False)),  # 캐시가 없었으면 냈을 돈
