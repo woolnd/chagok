@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- 주말 자동 문제 만들기 (#78): 화면 잠금을 풀 때 + 로그인 때 scripts/weekly.sh (주말·이번 주 검사는 스크립트가 함)
+<!-- 주말 자동 문제 만들기 (#78): 로그인 때 + 화면 잠금을 풀 때 scripts/weekly.sh (주말·이번 주 검사는 스크립트가 함)
      등록: ln -s "$PWD/scripts/chagok.weekly.plist" ~/Library/LaunchAgents/ && launchctl load ~/Library/LaunchAgents/chagok.weekly.plist
      지금 한 번: launchctl start chagok.weekly   / 끄기: launchctl unload ~/Library/LaunchAgents/chagok.weekly.plist -->
 <plist version="1.0">
@@ -10,19 +10,10 @@
     <key>ProgramArguments</key>
     <array>
         <string>/bin/zsh</string>
-        <string>/Users/wodnd/Desktop/Project/AI/chagok/scripts/weekly.sh</string>
+        <string>-c</string>
+        <!-- 한 번 실행하고 다음 잠금 해제까지 기다림. 기다리기가 실패하면 헛돌지 않게 끝냄 -->
+        <string>while true; do /Users/wodnd/Desktop/Project/AI/chagok/scripts/weekly.sh; notifyutil -1 com.apple.sessionagent.screenIsUnlocked >/dev/null || break; done</string>
     </array>
-    <key>LaunchEvents</key>
-    <dict>
-        <key>com.apple.notifyd.matching</key>
-        <dict>
-            <key>unlock</key>
-            <dict>
-                <key>Notification</key>
-                <string>com.apple.sessionagent.screenIsUnlocked</string>
-            </dict>
-        </dict>
-    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>StandardOutPath</key>

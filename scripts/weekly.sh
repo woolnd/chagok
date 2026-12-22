@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 주말 자동 문제 만들기 (#78). launchd(chagok.weekly.plist)가 화면 잠금을 풀 때·로그인 때 부른다.
+# 주말 자동 문제 만들기 (#78). launchd(chagok.weekly.plist)가 로그인 때·화면 잠금을 풀 때 부른다.
 # Ollama 켜기 → 주말이고 이번 주에 아직 안 만들었으면 만들기만 → 맥 알림. 검토는 직접: python -m chagok.graph review
 # 로그: ~/Library/Logs/chagok-weekly.log
 
