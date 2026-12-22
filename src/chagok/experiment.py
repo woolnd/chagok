@@ -1,15 +1,5 @@
-"""실험 스크립트: 설정 → 검색 점수 → 실행 → 채점 → 보고서 한 줄을 명령 하나로.
-
-흐름
-    experiments/exp-NNN.json → load_config (빠진 값은 처음 값, 모듈 상수에 바꿔 끼움)
-      → 평가셋 개념으로 검색 점수 (Recall@1·3, MRR)
-      → run: 개념마다 그래프 실행 (출제 조각 = 평가셋 정답 조각, Neon 시험용 브랜치라 진짜 검토 목록·목차는 안 건드림)
-      → 만든 문제를 채점 AI로 → 추정 승인율
-      → scores → report_line → reports/experiments.md 끝에 한 줄 (결론 칸은 직접)
-
-규칙 (기획서 "실험 방법")
-    - 한 번에 하나만 바꾸고, 바꿀 때마다 보고서 표에 한 줄. 평가셋·설정 파일 고정
-    - Haiku 5.5는 랜덤 시드·temperature를 고정할 수 없어 같은 설정을 반복해 흔들림 폭을 본다
+"""실험 스크립트: 설정 파일(experiments/exp-NNN.json) 하나로 검색 점수 → 문제 만들기 → 채점 → 보고서 한 줄까지 한 번에 돌린다.
+한 번에 하나만 바꿔 같은 평가셋으로 비교하고, Haiku는 시드를 못 고정해서 같은 설정을 반복해 흔들림 폭(±0.10)을 본다.
 """
 
 import json
@@ -44,10 +34,9 @@ DEFAULTS = {
 
 
 def load_config(path: Path) -> dict:
-    """설정 파일 → DEFAULTS에 덮어쓴 dict, 모델·위키 켜기를 각 모듈 상수에 바꿔 끼운다.
-
-    - DEFAULTS에 없는 키는 오타일 수 있어 멈춘다. 가격표(ops.PRICES)에 없는 모델도 비용 계산에서 멈추니 미리
-    - top_k·rerank_keep·ef_search는 상수가 아니라 make_find에 넘긴다
+    """설정 파일을 읽어 DEFAULTS에 덮어쓰고, 모델 이름과 위키 켜기를 각 모듈 상수에 바꿔 끼운다.
+    DEFAULTS에 없는 키(오타)나 가격표(ops.PRICES)에 없는 모델은 비용 계산에서 늦게 멈추지 않게 미리 멈춘다.
+    top_k·rerank_keep·ef_search는 상수가 아니라 make_find에 넘긴다.
     """
     cfg = json.loads(path.read_text(encoding="utf-8"))
     unknown = set(cfg) - set(DEFAULTS)
@@ -64,11 +53,9 @@ def load_config(path: Path) -> dict:
 
 
 def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | None = None) -> list[dict]:
-    """평가셋 개념마다 그래프를 한 번 (generate_batch와 같지만 조각·이름표를 평가셋에서). cfg["workers"]개를 동시에.
-
-    - thread = "실험 번호#개념", 실행마다 시간·호출을 runs에 기록
-    - questions: 만든 문제가 이만큼 모이면 멈춤 (실험끼리 채점 수를 같게). 동시에 돌던 게 넘치면 뒤는 버림
-    출력: 실행마다 {"concept", "thread", "result", "question"(대기일 때), "chunks"(근거 조각), "precision", "verdict"}
+    """평가셋 개념마다 그래프를 한 번 돌린다 (generate_batch와 같지만 출제 조각·이름표를 평가셋에서 가져옴). cfg["workers"]개를 동시에.
+    thread는 "실험 번호#개념"이고 실행마다 시간·호출을 runs에 기록한다. questions를 주면 만든 문제가 그만큼 모일 때 멈춘다 (실험끼리 채점 수를 같게).
+    반환: 실행마다 {"concept", "thread", "result", "question"(대기일 때), "chunks"(근거 조각), "precision", "verdict"}
     """
     results = []
 
@@ -92,7 +79,7 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | No
 
     made = lambda: sum(r["result"] == "대기" for r in results)  # noqa: E731
     graph_mod.run_parallel(iter(concepts), work, lambda: bool(questions) and made() >= questions, cfg["workers"])
-    if questions:
+    if questions:  # 동시에 돌던 게 넘치면 앞에서부터 questions개만 남김
         n, kept = 0, []
         for r in results:
             n += r["result"] == "대기"
@@ -103,8 +90,7 @@ def run(cfg: dict, concepts: list[dict], graph, conn, meter, questions: int | No
 
 
 def scores(results: list[dict], grades: list, ops_summary: dict, search: dict) -> dict:
-    """지표 모으기: 추정 승인율(만든 문제 중 채점 AI 승인), 문맥 정밀도 평균, 근거·형식 통과율(마지막 검사),
-    운영 지표(ops.summary), 검색 점수."""
+    """한 실험의 지표를 모은다: 추정 승인율(만든 문제 중 채점 AI 승인), 문맥 정밀도, 근거·형식 통과율, 운영 지표, 검색 점수."""
     made = sum(r["result"] == "대기" for r in results)
     approved = sum(g.decision == "승인" for g in grades)
     precisions = [r["precision"] for r in results if r["precision"] is not None]
