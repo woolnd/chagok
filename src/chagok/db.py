@@ -1,19 +1,5 @@
-"""DB: Neon(Postgres) 접속과 표 만들기. 문제 표·운영 지표·LangGraph 멈춘 흐름이 모두 여기에.
-
-흐름
-    .env  DATABASE_URL (진짜) / TEST_DATABASE_URL (시험용 Neon 브랜치)
-      │ connect           앱 연결: 문제(questions)·운영 기록(runs)을 읽고 쓸 때. 줄은 튜플로 (r[0], r[1] …)
-      │ setup             표가 없으면 만들기
-      │ checkpointer      LangGraph 연결: 멈춘 흐름 저장소 (PostgresSaver). 앱 연결과 따로 연다
-      ▼
-    Neon
-
-규칙
-    - 주말 문제 만들기·검토(맥)와 평일 메일(GitHub Actions)이 같은 DB를 본다
-    - 시험·실험은 test=True → 시험용 브랜치. 진짜 DB를 건드리지 않는다
-    - reset은 시험용 브랜치에서만 (연결을 직접 test로 열어서 진짜 DB는 비울 수 없음)
-    - 앱 연결과 LangGraph 연결은 따로 연다 (같이 쓰면 commit이 섞임)
-    - prepare_threshold=None: Neon pooled 접속(pgbouncer)에서 미리 준비한 SQL이 꼬이지 않게
+"""DB: Neon(Postgres) 접속과 표 만들기. 문제(questions)·운영 기록(runs)·LangGraph 멈춘 흐름이 모두 여기에 저장된다.
+test=True면 시험용 브랜치를 써서 진짜 DB를 건드리지 않고, 앱 연결과 LangGraph 연결은 commit이 섞이지 않게 따로 연다.
 """
 
 import os  # .env 값 읽기
@@ -24,27 +10,22 @@ from psycopg.rows import dict_row  # PostgresSaver는 줄을 dict로 받아야 �
 
 
 def url(test: bool = False) -> str:
-    """접속 주소. test면 TEST_DATABASE_URL."""
+    """접속 주소이며 test면 TEST_DATABASE_URL 활용."""
     return os.environ["TEST_DATABASE_URL" if test else "DATABASE_URL"]
 
 
 def connect(test: bool = False) -> psycopg.Connection:
-    """앱 연결: 문제(questions)·운영 기록(runs)을 읽고 쓸 때. autocommit=True(각 SQL이 바로 저장), prepare_threshold=None.
+    """questions·runs용 DB 연결을 반환한다 (test=True면 테스트 DB).
+    autocommit=True(즉시 저장), prepare_threshold=None(풀러 충돌 방지)
     값 자리는 %s, 새 번호는 RETURNING id
     """
     return psycopg.connect(url(test), autocommit=True, prepare_threshold=None)
 
 
 def setup(conn: psycopg.Connection) -> None:
-    """표가 없으면 만든다.
+    """questions(문제)·runs(실행 기록) 테이블이 없으면 생성하고, 누락된 캐시 컬럼을 추가한다."""
 
-    questions: id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY, thread, concept, question, answer,
-               points, status, reason, created, reviewed, sent, sources (TEXT)
-    runs:      id (identity), thread, concept, result (TEXT), search_tries, generate_tries, calls,
-               input_tokens, output_tokens (INTEGER), cost, seconds (DOUBLE PRECISION), created (TEXT),
-               cache_write_tokens, cache_read_tokens (INTEGER), cost_no_cache (DOUBLE PRECISION)
-               — #58에서 추가. 그 전 줄은 NULL
-    """
+    # 생성된 문제와 출처, 검수 상태, 시간 기록을 저장하는 questions 테이블 (없을 때만 생성)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS questions (
             id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -53,6 +34,7 @@ def setup(conn: psycopg.Connection) -> None:
         )
     """)
 
+    # 실행별 시도 횟수·토큰·비용·소요 시간을 기록하는 runs 테이블 (없을 때만 생성)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS runs (
             id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -62,7 +44,7 @@ def setup(conn: psycopg.Connection) -> None:
             cost DOUBLE PRECISION, seconds DOUBLE PRECISION, created TEXT
         )
     """)
-    # 캐시 칸 (#58): CREATE TABLE IF NOT EXISTS는 이미 있는 표를 그대로 두니 칸은 따로 더한다
+    # 기존 테이블에는 누락된 캐시 토큰·비용 컬럼을 별도로 추가 (CREATE TABLE은 기존 표를 수정하지 않음)
     conn.execute(
         "ALTER TABLE runs ADD COLUMN IF NOT EXISTS cache_write_tokens INTEGER, "
         "ADD COLUMN IF NOT EXISTS cache_read_tokens INTEGER, "
@@ -71,9 +53,12 @@ def setup(conn: psycopg.Connection) -> None:
 
 
 def checkpointer(test: bool = False) -> PostgresSaver:
-    """LangGraph 저장소. 연결을 따로 열고(autocommit, dict_row), 처음이면 저장소 표를 만든다(setup)."""
+    """LangGraph 상태 저장용 PostgresSaver를 반환한다 (전용 연결을 열고 필요한 테이블을 자동 생성)."""
     conn = psycopg.connect(
-        url(test), autocommit=True, prepare_threshold=None, row_factory=dict_row
+        url(test),
+        autocommit=True,  # SQL 실행마다 즉시 저장
+        prepare_threshold=None,  # 트랜잭션 풀러(Neon 등) 충돌 방지
+        row_factory=dict_row,  # PostgresSaver는 컬럼 이름으로 값을 조회
     )
     saver = PostgresSaver(conn)
     saver.setup()
@@ -81,8 +66,7 @@ def checkpointer(test: bool = False) -> PostgresSaver:
 
 
 def reset() -> None:
-    """시험용 브랜치의 표를 비운다 (questions, runs, LangGraph 저장소 표).
-    연결을 받지 않고 직접 test로 열어서, 진짜 DB는 비울 수 없다."""
+    """테스트 DB의 questions·runs·LangGraph 표를 비우고 id를 초기화한다 (연결을 직접 test로 열어 운영 DB는 비울 수 없다)."""
     with connect(test=True) as conn:
         conn.execute(
             "TRUNCATE questions, runs, checkpoints, checkpoint_blobs, checkpoint_writes RESTART IDENTITY"
