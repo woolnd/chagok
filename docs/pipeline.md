@@ -33,7 +33,7 @@
 - `store*/`는 다시 만들 수 있어서 git에 올리지 않는다.
 
 ## 검색
-개념 하나(검색어)로 문제의 근거가 될 노트 조각을 찾는다. `src/chagok/search.py`
+개념 하나(검색어)로 문제의 근거가 될 노트 조각을 찾는다. `src/chagok/retrieve.py`
 
 ```
 "기울기 소실"
@@ -51,7 +51,7 @@ RRF: 두 순위를 등수로 합침 → 상위 10개 조각
 - 리랭커는 검색어와 조각을 한 쌍씩 같이 읽어서 더 정확하지만 느리다. 그래서 RRF로 줄인 10개에만 쓴다.
 - 리랭커는 4개(리랭크 안 함, bge-reranker-v2-m3, bge-reranker-v2-m3-ko, Qwen3-Reranker-0.6B)를 비교해 골랐다. 지금 평가셋에선 리랭크 안 함과 점수가 같아서, 고도화 때 승인율로 다시 비교한다.
 
-평가: `uv run python -m chagok.search`
+평가: `uv run python -m chagok.retrieve`
 - `eval/concepts.csv` 개념 50개(노트 16개)로 Recall@k, MRR: RRF 10개, 리랭크 후 3개 (정답이 `###` 소제목이면 그 위 `##` 조각을 찾으면 맞힘)
 - HNSW 결과가 전부 비교한 결과와 얼마나 겹치는지
 
@@ -88,7 +88,7 @@ RRF: 두 순위를 등수로 합침 → 상위 10개 조각
 - 개념 몇 개로 만들어 보기는 실험의 `--limit`으로 (`python -m chagok.generate`는 예시 꺼내기·자체 모델 경로·대체 경로 확인만, API 없이)
 
 ## 근거 루프
-만든 문제를 검사 AI가 근거·분명함 두 기준으로 통과/탈락 판정한다. `src/chagok/check.py`
+만든 문제를 검사 AI가 근거·분명함 두 기준으로 통과/탈락 판정한다. `src/chagok/generate_judge.py`
 
 ```
 생성 → 검사 ─ 통과 → 문제
@@ -103,11 +103,11 @@ RRF: 두 순위를 등수로 합침 → 상위 10개 조각
 
 - 다시 만들기 루프는 그래프의 generate·check 노드가 돈다 (`graph.py`)
 
-실행: `uv run --env-file .env python -m chagok.check`
+실행: `uv run --env-file .env python -m chagok.generate_judge`
 - 승인·반려 예시 50개로 검사 AI가 내 판정(근거·명확함)과 얼마나 맞는지 잰다
 
 ## 검색 루프 (조각 묶음)
-후보 조각으로 문제를 만들 수 있는지 AI가 보고 조각 묶음을 정한다. 부족하면 검색어를 바꿔 다시 찾는다. `src/chagok/retrieve.py` (#52)
+후보 조각으로 문제를 만들 수 있는지 AI가 보고 조각 묶음을 정한다. 부족하면 검색어를 바꿔 다시 찾는다. `src/chagok/retrieve_judge.py` (#52)
 
 ```
 후보 = 출제 조각 + 같은 노트 앞뒤 하나씩 (graph.near_chunks, #60)

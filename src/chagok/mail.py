@@ -1,14 +1,5 @@
-"""메일 발송: 평일 아침마다 승인된 문제 하나를 메일로 보낸다. State를 쓰지 않고 따로 돈다.
-
-흐름 (평일 아침 한 번, send_today)
-    오늘 이미 보냈으면 끝 → 승인 + 안 보낸 문제 중 랜덤 하나 → format_mail → send (Resend) → 보낸 날 기록
-
-규칙 (기획서 처음 값)
-    - 내가 한 번 확인한(승인한) 문제만 나간다. 한 번 실행에 한 통, 요일·시간은 실행하는 쪽(cron)이 정한다
-    - 보내다 실패하면 보낸 날을 기록하지 않는다 → 다음 실행에서 다시 보냄
-    - graph.py를 불러오지 않는다 (GitHub Actions에서 torch·모델 없이 돌게, uv --only-group mail)
-
-설정 (.env): RESEND_API_KEY, MAIL_TO (받는 사람, 쉼표로 여러 명. 도메인 인증 전에는 Resend 계정 이메일만)
+"""메일 발송: 평일 아침마다 승인된 문제 하나를 랜덤으로 골라 Resend로 보낸다 (State를 쓰지 않고 따로 돈다).
+보내다 실패하면 보낸 날을 기록하지 않아 다음 실행에서 다시 보내고, graph.py를 안 불러와 GitHub Actions에서 torch·모델 없이 돈다.
 """
 
 import html  # AI가 만든 글을 HTML에 넣기 전에 escape (<eos>, x < y가 깨지지 않게)
@@ -21,6 +12,7 @@ import psycopg  # Neon(Postgres) 연결 타입
 
 from chagok import db  # Neon 접속 (graph.py를 안 불러와서 torch·모델 없이 돎)
 
+# .env: RESEND_API_KEY, MAIL_TO (받는 사람, 쉼표로 여러 명. 도메인 인증 전에는 Resend 계정 이메일만)
 RESEND_URL = "https://api.resend.com/emails"
 SENDER = "차곡 <onboarding@resend.dev>"  # 도메인 인증 전에는 이 주소만. 출시 때 내 도메인 주소로
 
@@ -124,9 +116,8 @@ def today() -> str:
 
 
 def format_mail(q: dict) -> tuple[str, str]:
-    """문제 하나 → (제목, 본문 HTML). AI가 만든 글은 html.escape 한 뒤 TEMPLATE 빈칸에 넣는다.
-
-    출처 한 줄: "파일#제목 > 소제목" → "제목 > 소제목 (파일)", 노트 제목 = 첫 출처의 "제목"
+    """문제 하나를 (제목, 본문 HTML)로 만든다. AI가 만든 글은 html.escape 한 뒤 TEMPLATE 빈칸에 넣는다.
+    출처는 "파일#제목 > 소제목" → "제목 > 소제목 (파일)"로, 노트 제목은 첫 출처의 "제목"을 쓴다.
     """
     e = html.escape
     now = datetime.now(ZoneInfo("Asia/Seoul")).date()  # 머리의 요일·날짜도 한국 기준
@@ -150,10 +141,8 @@ def format_mail(q: dict) -> tuple[str, str]:
 
 
 def send(to: list[str], subject: str, body: str) -> str:
-    """Resend로 한 통 보내고 메일 id를 돌려준다. 실패(401 키, 403 받는 사람 제한 등)하면 에러로 멈춘다.
-
-    ponytail: 출시(구독자 여러 명) 때는 이 함수만 바꾸면 됨 (보내는 주소, 묶어 보내기)
-    """
+    """Resend로 한 통 보내고 메일 id를 반환한다. 실패(401 키, 403 받는 사람 제한 등)하면 에러로 멈춘다."""
+    # ponytail: 출시(구독자 여러 명) 때는 이 함수만 바꾸면 됨 (보내는 주소, 묶어 보내기)
     response = httpx.post(
         RESEND_URL,
         headers={"Authorization": f"Bearer {os.environ['RESEND_API_KEY']}"},
@@ -164,23 +153,25 @@ def send(to: list[str], subject: str, body: str) -> str:
 
 
 def send_today(conn: psycopg.Connection, to: list[str]) -> str:
-    """오늘 치 한 통을 보내고 무엇을 했는지 한 줄로 돌려준다.
-
-    - 오늘(한국 날짜) 이미 보냈으면 건너뜀 (예약을 두 번 걸어 둬서, 버튼을 또 눌러도 한 통만)
-    - 개념 하나에 질문이 여러 개라 순서대로 보내면 같은 개념이 연달아 나감 → 랜덤 (#52)
+    """오늘 치 한 통을 보내고 한 일을 한 줄로 반환한다.
+    오늘(한국 날짜) 이미 보냈으면 건너뛰고(예약을 두 번 걸어도 한 통), 안 보낸 승인 문제 중 랜덤 하나를 고른다 (같은 개념이 연달아 안 나가게, #52).
     """
+    # 오늘 이미 보냈으면 끝
     if conn.execute("SELECT 1 FROM questions WHERE sent = %s LIMIT 1", (today(),)).fetchone():
         return f"오늘({today()}) 이미 보냄. 건너뜀"
+    # 승인 + 안 보낸 문제 중 랜덤 하나
     row = conn.execute(
         "SELECT id, concept, question, answer, points, sources FROM questions "
         "WHERE status = '승인' AND sent IS NULL ORDER BY random() LIMIT 1"
     ).fetchone()
     if row is None:
         return "보낼 승인 문제가 없음. 주말에 문제를 만들고 검토하세요 (python -m chagok.graph)"
+    # DB 줄 → 메일용 dict (points는 " / "로, sources는 줄바꿈으로 이어 저장돼 있음)
     q = {"concept": row[1], "question": row[2], "answer": row[3], "points": row[4].split(" / "),
          "sources": [s for s in (row[5] or "").split("\n") if s]}
     mail_id = send(to, *format_mail(q))  # 실패하면 여기서 멈춤 → 보낸 날 기록 안 함
     conn.execute("UPDATE questions SET sent = %s WHERE id = %s", (today(), row[0]))
+    # 남은 승인 문제 수
     left = conn.execute("SELECT COUNT(*) FROM questions WHERE status = '승인' AND sent IS NULL").fetchone()[0]
     return f"보냄: {q['concept']} (메일 {mail_id}) → 받는 사람 {len(to)}명, 남은 승인 문제 {left}개"
 

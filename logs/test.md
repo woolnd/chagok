@@ -55,7 +55,7 @@ OK
 ## 2026-11-14 · 검색 (`feat/#4-search`)
 
 ```
-$ uv run python -m chagok.search
+$ uv run python -m chagok.retrieve
 개념 30개, 조각 71개 (노트 11개, 2026-11-09까지)
 RRF 10개     R@1 1.00  R@3 1.00  R@5 1.00  R@10 1.00  MRR 1.000
 리랭크 3개  R@1 1.00  R@3 1.00  MRR 1.000
@@ -99,7 +99,7 @@ $ uv run --env-file .env python -m chagok.generate 기울기 "기울기 소실" 
 ## 2026-11-17 · 근거 루프 (`feat/#8-check`)
 
 ```
-$ uv run --env-file .env python -m chagok.check 퍼셉트론   # 3번 실행
+$ uv run --env-file .env python -m chagok.generate_judge 퍼셉트론   # 3번 실행
 예시 20개 · 내 판정과 일치: 근거 20/20, 명확함 20/20
   다른 판정 없음
 
@@ -126,7 +126,7 @@ $ uv run --env-file .env python -m chagok.check 퍼셉트론   # 3번 실행
 노트 13개, 조각 93개 (어텐션 노트 추가 후 다시 적재)
 
 ```
-$ uv run --env-file .env python -m chagok.retrieve
+$ uv run --env-file .env python -m chagok.retrieve_judge
 === GAN → 노트 부족 (정밀도 0.00)
   검색어 'GAN': [X X X] 부족: 노트 조각 어디에도 GAN(생성적 적대 신경망)의 설명이 없다. ...
   검색어 '생성자 판별자 적대적 생성 신경망': [X X X] 부족: ...
@@ -211,7 +211,7 @@ OK
 검색 루프 "개념 아님"
 
 ```
-$ uv run --env-file .env python -m chagok.retrieve
+$ uv run --env-file .env python -m chagok.retrieve_judge
 === 긍정적 예 → 개념 아님 (정밀도 0.33)
 === 점수 → 개념 아님 (정밀도 0.67)
 === 임계값 → 충분 (정밀도 0.67)
@@ -320,7 +320,7 @@ $ uv run --env-file .env python -m chagok.grade
 $ uv run python -m chagok.store
 조각 97개 (전 93개)
 
-$ uv run python -m chagok.search
+$ uv run python -m chagok.retrieve
 개념 30개, 조각 75개 (노트 11개, 2026-11-09까지)
 RRF 10개     R@1 1.00  R@3 1.00  R@5 1.00  R@10 1.00  MRR 1.000
 리랭크 3개  R@1 0.97  R@3 1.00  MRR 0.983
@@ -355,7 +355,7 @@ $ uv run --env-file .env python -m chagok.wiki
 $ uv run python -m chagok.store
 조각 96개 (전 97개)
 
-$ uv run python -m chagok.search
+$ uv run python -m chagok.retrieve
 개념 30개, 조각 74개 (노트 11개, 2026-11-09까지)
 RRF 10개     R@1 0.97  R@3 1.00  R@5 1.00  R@10 1.00  MRR 0.983
 리랭크 3개  R@1 0.97  R@3 1.00  MRR 0.978
@@ -584,7 +584,7 @@ $ uv run python -m chagok.store
 $ uv run --env-file .env python -m chagok.wiki 2026-12-04_model_compression.md
 노트 1개 → 새 개념 31개, 목차 335개 (정리할 것 없음, 출제 날짜 그대로)
 
-$ uv run python -m chagok.search
+$ uv run python -m chagok.retrieve
 개념 55개, 조각 380개 (노트 16개, 2026-12-03까지)
 리랭크 3개  R@1 0.69  R@3 0.93  MRR 0.800      ← exp-005와 같음
 HNSW vs 전부 비교 겹침 1.00

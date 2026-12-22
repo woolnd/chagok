@@ -1,13 +1,5 @@
-"""채점 AI: 내 주말 검토를 흉내 내 승인할지 반려할지 추정한다 (추정 승인율 = 북극성 지표 추정).
-
-흐름
-    문제 + 출처 조각 + 같은 조각의 지난 질문 + 위키 핵심 포인트 + 내 판정 예시 → grade → Grade (이유, 판정)
-    평가 (__main__): 내가 판정한 문제(load_labeled)를 채점해 일치율 (agreement)
-
-규칙 (기획서)
-    - 채점 AI 후보는 Claude와 Jev. 내 판정과 더 잘 맞는 쪽을 쓴다 → 일치율부터
-    - 검사 AI(근거·형식만)와 달리 맞춤·중복까지 본다 (내가 실제로 반려하는 이유 전부)
-    - 평가하는 문제를 예시로 보여주지 않는다 → 같은 개념의 예시는 빼고 보여 준다
+"""채점 AI: 내 주말 검토를 흉내 내 승인·반려를 추정해 추정 승인율(북극성 지표)을 낸다.
+검사 AI(근거·형식만)와 달리 맞춤·중복까지 보고, 내가 판정한 문제(load_labeled)와의 일치율(agreement)로 믿을 만한지 확인한다.
 """
 
 import re
@@ -19,11 +11,12 @@ from pydantic import BaseModel
 
 from chagok.generate import READER, ask_claude, criteria, format_chunks, tag
 
-GRADE_MODEL = "claude-haiku-5-5"
+GRADE_MODEL = "claude-haiku-5-5"  # 채점 AI 모델명 (후보: Claude, Jev)
 
-# 내 반려 사유 = 판정 기준 이름 (평가셋 사유 칸 "근거 — 노트에 없음", 주말 검토 반려 메뉴)
+# 내 반려 사유 = 판정 기준 이름
 REASONS = ["형식", "근거", "맞춤", "중복", "기타"]
 
+# 복습 문제 검토 프롬프트
 GRADE_SYSTEM = f"""<role>
 복습 문제를 검토해서 승인할지 반려할지 정한다.
 </role>
@@ -46,14 +39,28 @@ GRADE_SYSTEM = f"""<role>
 <examples>와 같은 기준으로 판정한다.
 </notes>"""
 
-# 판정 예시 (eval/review_examples.md id, v2 #72): 승인 4(형식마다 하나) + 사유별 반려 9
-# 차이 짝(r08 상하위, r35 부품) · 현상 형식(r21) · 맞춤(r05 이유 아님, r29 주어) · 근거(r17 인과) · 반복(r20) · 노트 표현(r12) · 노트 숫자(r42)
-SHOT_IDS = ["r09", "r50", "r45", "r03", "r08", "r35", "r21", "r05", "r29", "r17", "r20", "r12", "r42"]
+# 판정 예시 (eval/review_examples.md id): 승인 4(형식마다 하나) + 반려 9(사유별)
+# 반려: 차이 짝 r08·r35, 현상 형식 r21, 맞춤 r05·r29, 근거 r17, 반복 r20, 노트 표현 r12, 노트 숫자 r42
+SHOT_IDS = [
+    "r09",
+    "r50",
+    "r45",
+    "r03",
+    "r08",
+    "r35",
+    "r21",
+    "r05",
+    "r29",
+    "r17",
+    "r20",
+    "r12",
+    "r42",
+]
 
-# 수식 기호: 아래첨자, 등호·화살표, 노름·미분·합, 그리스 문자, W_Q 같은 밑줄 첨자. 내가 늘 반려해서 API 없이 코드로 반려
-# + LaTeX($...$, \Delta)·F(x) 같은 한 글자 함수 표기 (#70: #68 Gemma가 씀). ReLU(x)처럼 이름이 긴 함수는 안 잡음
-# 평가셋 55건: 반려 20건 잡음, 승인 잘못 잡음 0
-# + ∞·exp(·글자 위 기호(h̃, x̂) (#72: v2 평가셋 r37·r15가 빠져나감)
+
+# 수식 기호는 내가 늘 반려해서 API 없이 코드로 반려한다 (평가셋 55건: 반려 20건 잡음, 승인 잘못 잡음 0)
+# 잡는 것: 아래·밑줄 첨자, 등호·화살표, 노름·미분·합, 그리스 문자, ∞·exp(, 글자 위 기호(h̃, x̂), LaTeX($...$, \Delta), F(x) 같은 한 글자 함수
+# 안 잡는 것: ReLU(x)처럼 이름이 긴 함수
 FORMULA = re.compile(
     r"[=←‖∂∑Σ√∞]|[₀-ₜ]|[α-ωΑ-Ω]|[\u0300-\u036f]|\bexp\(|\b\w_\w|\$[^$]+\$|\\[A-Za-z]+|(?<![A-Za-z])[A-Za-z]\([A-Za-z]\)"
 )
@@ -62,29 +69,23 @@ FORMULA = re.compile(
 class Grade(BaseModel):
     """채점 결과 하나."""
 
-    reason: str  # 이유를 먼저 쓰고 그걸 보고 판정하게 (Jev는 주지 않는 칸)
+    reason: str  # 이유를 먼저 작성하고 판정한다 (Jev는 주지 않는 칸)
     decision: Literal["승인", "반려"]
 
 
 def load_labeled(path: Path) -> list[dict]:
-    """eval/review_examples.md의 "## rNN · 개념" 블록마다 내 판정. 생성 예시(승인만)와 채점 평가가 같이 쓴다.
-
-    출력: [{"id", "concept", "question", "answer", "points", "sources", "label", "note", "grounded", "form_ok"}, ...]
-    - sources: "; "로 나눔. "5. 소제목"처럼 # 없는 건 앞 출처의 "파일#제목"을 붙임
-    - label: "승인", 아니면 반려 사유 앞의 REASONS 이름 → 없으면 근거 탈락 "근거", 형식 탈락 "형식" → "기타"
-    - 주말 검토 기록(DB)은 읽지 않는다. 평가셋을 고정하려고, 넣고 싶은 검토는 이 파일로 옮긴다
-    """
+    """내가 판정한 마크다운 예시 파일을 읽어 딕셔너리 리스트로 변환한다."""
 
     def get(block: str, name: str) -> str:
-        # 반려 사유처럼 비어 있으면 콜론 뒤에 공백도 없음 (공백·탭만 건너뜀, 줄은 안 넘어감)
+        # "- 항목명: 값" 줄에서 값만 추출 (반려 사유처럼 비어 있으면 "")
         return re.search(rf"^- {name}:[ \t]*(.*)", block, re.M).group(1).strip()
 
     items = []
-    for block in re.split(r"^## ", path.read_text(encoding="utf-8"), flags=re.M)[
-        1:
-    ]:  # 맨 위 안내문은 빠짐
-        sources = get(block, "출처").split("; ")
-        head = sources[0].split(" > ")[0]
+
+    # "## " 기준으로 나눠 각 예시 블록을 순회
+    for block in re.split(r"^## ", path.read_text(encoding="utf-8"), flags=re.M)[1:]:
+        sources = get(block, "출처").split("; ")  # 여러 출처를 "; " 기준으로 분리
+        head = sources[0].split(" > ")[0]  # 첫 출처의 "파일#제목" 부분
         reason, grounded, form_ok = (
             get(block, "반려 사유"),
             get(block, "근거"),
@@ -93,24 +94,29 @@ def load_labeled(path: Path) -> list[dict]:
         if get(block, "판정") == "승인":
             label = "승인"
         else:
+            # 반려 사유가 REASONS 중 하나로 시작하면 그 이름 사용
             label = next((d for d in REASONS if reason.startswith(d)), None)
+            # 사유 앞부분이 REASONS에 없으면 근거·형식 탈락 여부로 대체, 둘 다 아니면 "기타"
             label = label or (
-                "근거" if grounded == "탈락" else "형식" if form_ok == "탈락" else "기타"
+                "근거"
+                if grounded == "탈락"
+                else "형식" if form_ok == "탈락" else "기타"
             )
         items.append(
             {
-                "concept": block.partition("\n")[0].partition(" · ")[2],
+                "concept": block.partition("\n")[0].partition(" · ")[2],  # 첫 줄 "rNN · 개념"에서 개념명 추출
                 "question": get(block, "질문"),
                 "answer": get(block, "모범 답안"),
-                "points": get(block, "채점 포인트").split(" / "),
+                "points": get(block, "채점 포인트").split(" / "),  # " / "로 나눠 리스트화
                 "sources": [
-                    src if "#" in src else f"{head} > {src}" for src in sources
+                    src if "#" in src else f"{head} > {src}"
+                    for src in sources  # 파일#제목이 생략된 출처는 head 붙이기
                 ],
-                "label": label,
-                "id": block.partition(" · ")[0],
+                "label": label,  # 최종 분류 라벨 (승인 또는 반려 기준명)
+                "id": block.partition(" · ")[0],  # 첫 줄에서 "rNN" ID 추출
                 "note": reason,  # 반려 사유 원문 (판정 예시에 그대로 보여 줌)
-                "grounded": grounded == "통과",  # 내 근거·형식 판정 (check 일치율)
-                "form_ok": form_ok == "통과",
+                "grounded": grounded == "통과",  # 내 근거 판정 (check 일치율 비교용)
+                "form_ok": form_ok == "통과",  # 내 형식 판정 (check 일치율 비교용)
             }
         )
     return items
@@ -124,20 +130,20 @@ def grade(
     labeled: list[dict],
     points: list[str],
 ) -> Grade:
-    """문제 하나 → 채점 AI → Grade. 질문이나 답안에 수식이 있으면 API 없이 반려.
-
-    - system = 기준 + 판정 예시(SHOT_IDS 중 같은 개념은 빼고) → 캐시 (#58)
-    - user = 핵심 포인트(wiki.key_points, 없으면 칸을 뺌) + 조각 + 같은 조각으로 만든 지난 질문 + 문제
-    - ponytail: Jev와 비교할 때는 같은 모양(Grade를 돌려줌)의 grade_jev를 하나 더 만든다
+    """문제 하나를 채점 AI에 보내 Grade(이유, 판정)를 받는다. 질문·답안에 수식이 있으면 API 없이 반려.
+    system = 기준 + 판정 예시, user = 위키 핵심 포인트 + 노트 조각 + 지난 질문 + 문제.
     """
+    # 코드 검사: 질문이나 답안에 수식·기호가 있으면 AI 호출 없이 바로 반려
     if FORMULA.search(item["question"]) or FORMULA.search(item["answer"]):
         return Grade(reason="수식 (코드 검사)", decision="반려")
 
+    # 대표 예시(SHOT_IDS) 중 지금 채점할 개념과 다른 것만 골라 few-shot 예시로 사용 (평가 누수 방지)
     shots = [
         it
         for it in labeled
         if it["id"] in SHOT_IDS and it["concept"] != item["concept"]
     ]
+
     system = GRADE_SYSTEM
     if shots:
         shown = "\n".join(
@@ -146,6 +152,7 @@ def grade(
             f"판정: {'승인' if s['label'] == '승인' else '반려'}\n</example>"
             for s in shots
         )
+        # 기준과 판정 예시를 합쳐 임시 프롬프트 캐싱 적용
         system = [
             {
                 "type": "text",
@@ -153,9 +160,11 @@ def grade(
                 "cache_control": {"type": "ephemeral"},
             }
         ]
+
     user = ""
-    if points:
+    if points:  # 위키 핵심 포인트 (없으면 태그 자체를 생략)
         user += tag("key_points", "\n".join(f"- {p}" for p in points)) + "\n\n"
+    # 노트 조각, 같은 조각의 지난 질문, 채점할 문제를 XML 태그로 감싸 이어 붙임
     user += "\n\n".join(
         [
             tag("note_chunks", format_chunks(chunks)),
@@ -173,29 +182,33 @@ def grade(
 
 
 def agreement(items: list[dict], grades: list[Grade]) -> dict:
-    """내 판정(item["label"])과 채점 AI 판정 비교.
-
-    출력: {"approve": 승인/반려 일치율, "my_rate": 내 승인율, "ai_rate": 추정 승인율,
-          "misses": [(개념, 내 판정, AI 판정, AI 이유), ...],
-          "approve_hit": (AI도 승인, 내가 승인), "reject_hit": (AI도 반려, 내가 반려)}
-    승인이 적어(13/55) 무조건 반려해도 일치 0.76 → 승인·반려 맞힘을 따로 본다
+    """내 판정(item["label"])과 채점 AI 판정(Grade)을 비교해 일치율과 오판 목록을 반환한다.
+    승인이 적어(13/55) 무조건 반려해도 일치 0.76 → 승인·반려 맞힘(approve_hit, reject_hit)을 따로 본다.
     """
     pairs = list(zip(items, grades))
     n = len(pairs)
-    mine = [it["label"] == "승인" for it, _ in pairs]
-    ai = [g.decision == "승인" for _, g in pairs]
+    mine = [it["label"] == "승인" for it, _ in pairs]  # 내 승인 여부 (bool 리스트)
+    ai = [g.decision == "승인" for _, g in pairs]  # AI 승인 여부 (bool 리스트)
+
+    # 내 판정과 AI 판정이 엇갈린 문제만 (개념, 내 라벨, AI 판정, AI 이유)로 수집
     misses = [
         (it["concept"], it["label"], g.decision, g.reason)
         for (it, g), m, a in zip(pairs, mine, ai)
         if m != a
     ]
     return {
-        "approve": 1 - len(misses) / n,
-        "my_rate": sum(mine) / n,
-        "ai_rate": sum(ai) / n,
+        "approve": 1 - len(misses) / n,  # 전체 승인/반려 일치율
+        "my_rate": sum(mine) / n,  # 내 실제 승인율
+        "ai_rate": sum(ai) / n,  # AI 추정 승인율
         "misses": misses,
-        "approve_hit": (sum(m and a for m, a in zip(mine, ai)), sum(mine)),
-        "reject_hit": (sum(not m and not a for m, a in zip(mine, ai)), n - sum(mine)),
+        "approve_hit": (
+            sum(m and a for m, a in zip(mine, ai)),
+            sum(mine),
+        ),  # (AI도 승인, 내가 승인)
+        "reject_hit": (
+            sum(not m and not a for m, a in zip(mine, ai)),
+            n - sum(mine),
+        ),  # (AI도 반려, 내가 반려)
     }
 
 
@@ -203,7 +216,7 @@ if __name__ == "__main__":
     # 내 판정과 일치율 (실행: uv run --env-file .env python -m chagok.grade)
     from chagok import db
     from chagok.generate import EXAMPLES
-    from chagok.search import load_store
+    from chagok.retrieve import load_store
     from chagok.store import same_chunk
     from chagok.wiki import key_points
 
