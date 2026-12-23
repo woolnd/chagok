@@ -140,6 +140,22 @@ Claude Desktop은 `claude_desktop_config.json`의 `mcpServers`에 넣고 앱을 
 }
 ```
 
+Docker로 실행 (Gemma는 컨테이너 밖 맥북 Ollama를 부른다):
+
+```bash
+docker build -t chagok .
+docker run --rm --env-file .env chagok   # 자체 시험, 끝에 OK가 나오면 정상
+
+# 문제 만들기 (진짜 DB에 저장)
+docker run --rm --env-file .env \
+  -e OLLAMA_URL=http://host.docker.internal:11434 -e HF_HUB_OFFLINE=1 \
+  -v "$PWD/store:/app/store:ro" -v "$PWD/wiki:/app/wiki" \
+  -v "$HOME/.cache/huggingface:/root/.cache/huggingface:ro" \
+  chagok uv run --no-sync python -m chagok.graph make
+```
+
+API 키, 노트, 모델은 이미지에 넣지 않고 실행할 때 연결한다. `store/`와 임베딩·리랭커 모델이 맥북에 미리 있어야 한다. 컨테이너는 맥 GPU를 못 써서, 주말 자동 생성은 맥에서 바로 돌린다.
+
 ## 더 보기
 
 - [단계별 설명](docs/pipeline.md): 조각 · 적재 · 검색 · 생성 · 근거 루프 · 검색 루프 · 위키 · LangGraph · 메일 · 채점 AI · 운영 지표 · LangSmith · 실험
