@@ -1,0 +1,10 @@
+.env
+.git
+.venv
+.claude
+**/__pycache__
+**/.DS_Store
+raw
+wiki
+store
+logs
