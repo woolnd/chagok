@@ -22,7 +22,7 @@ flowchart TB
         PK["조각 고르기<br/>오래 안 낸 조각"] --> S["검색<br/>BM25 + 벡터 → 리랭크"]
         S --> J{"조각이<br/>충분한가"}
         J -- 부족 --> S
-        J -- 충분 --> G["문제 만들기<br/>Claude"]
+        J -- 충분 --> G["문제 만들기<br/>Gemma 4 E4B (Ollama)"]
         G --> C{"AI 검사<br/>근거 · 형식"}
         C -- 탈락 --> G
         C -- 통과 --> R[/"내 검토<br/>승인 · 반려"/]
@@ -49,7 +49,7 @@ flowchart TB
 지시문·승인 예시·채점 AI·평가셋(개념 50개)은 고정하고 한 번에 하나씩 바꿨다. 바로 앞 단계와 비교, 승인율은 같은 설정 두 번의 평균. 같은 설정 반복 흔들림(±0.05~0.06)보다 작은 변화는 우연으로 본다.
 
 - 바닥: 벡터 검색만, 리랭커 없음, `##` 페이지 통째로, 위키 끔, 개념 이름으로 출제, 캐싱 끔, 하나씩 (생성 Claude Haiku 5.5)
-- 모델 교체부터는 기능 전부 켬. Gemma 4 E4B는 맥북에서도 돌릴 수 있는 공개 모델(10B 이하) 중 고름. 검사·채점은 모두 Claude, 운영 기본값도 Claude, 파인튜닝은 안 함
+- 모델 교체부터는 기능 전부 켬. Gemma 4 E4B는 맥북에서도 돌릴 수 있는 공개 모델(10B 이하) 중 고름. 검사·채점은 모두 Claude. 운영 생성은 맥북 Ollama의 Gemma Q4 (꺼져 있으면 Claude), 파인튜닝은 안 함
 
 | 단계 | 바꾼 것 | 승인율 Before → After | 변화 | 달라진 다른 지표 |
 |---|---|---|---|---|
@@ -96,12 +96,24 @@ graph LR
     RAG --- 리랭킹
 ```
 
+## 노트 검색 MCP
+
+Claude와 대화하다가 내 노트를 바로 찾아볼 수 있다. 문제 만들 때 쓰는 검색과 위키를 그대로 쓰고, 읽기만 한다 (`src/chagok/mcp_server.py`).
+
+| 도구 | 하는 일 | 질문 예 |
+|---|---|---|
+| `search_notes` | 질문과 관련된 노트 조각 3개를 출처(파일명 · 페이지)와 함께 | "내 노트에서 드롭아웃을 왜 쓰는지 찾아줘" |
+| `get_concept` | 위키 개념 페이지 (정의 · 핵심 포인트 · 관련 개념 · 출처) | "Adam 개념 페이지 보여줘" |
+
+노트에 없는 내용은 없다고 답하도록 도구 설명에 적어 두었다. 연결 방법은 [실행](#실행)에.
+
 ## 🛠 사용 기술
 
 - **흐름**: LangGraph (검사에서 떨어지면 되돌아가고, 내 검토에서 멈춤)
 - **AI**: Claude Haiku 5.5 (생성 · 검사 · 채점), LangSmith (실행 기록)
 - **자체 모델**: Gemma 4 E4B GGUF Q4_K_M (llama.cpp로 양자화) → 맥북 Ollama로 주말 생성. 후보 비교(Qwen3.5-9B · Kanana-2-3B)는 Colab L4 vLLM으로 했음
 - **검색**: BM25(kiwi 형태소) + bge-m3 벡터(FAISS HNSW) → RRF → bge-reranker-v2-m3
+- **MCP**: MCP Python SDK (stdio) → Claude Code · Claude Desktop
 - **운영**: Neon(Postgres), GitHub Actions(cron-job.org가 평일 7:30에 깨움), Resend(메일)
 
 ## 실행
@@ -114,6 +126,21 @@ uv run --env-file .env python -m chagok.graph review   # 쌓인 문제 검토만
 ```
 
 평일 메일은 cron-job.org가 깨우는 GitHub Actions가 보낸다. `.env` 설정과 운영 구조는 [docs/operations.md](docs/operations.md)
+
+노트 검색 MCP를 Claude Code에 연결 (레포 폴더에서 한 번만):
+
+```bash
+claude mcp add --scope user chagok -- uv run --directory "$PWD" python -m chagok.mcp_server
+```
+
+Claude Desktop은 `claude_desktop_config.json`의 `mcpServers`에 넣고 앱을 다시 켠다 (`uv`와 레포는 전체 경로로):
+
+```json
+"chagok": {
+  "command": "/전체/경로/uv",
+  "args": ["run", "--directory", "/전체/경로/chagok", "python", "-m", "chagok.mcp_server"]
+}
+```
 
 ## 더 보기
 
