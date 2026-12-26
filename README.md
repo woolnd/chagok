@@ -156,6 +156,24 @@ docker run --rm --env-file .env \
 
 API 키, 노트, 모델은 이미지에 넣지 않고 실행할 때 연결한다. `store/`와 임베딩·리랭커 모델이 맥북에 미리 있어야 한다. 컨테이너는 맥 GPU를 못 써서, 주말 자동 생성은 맥에서 바로 돌린다.
 
+Minikube로 실행 (쿠버네티스 연습용, 메모리 약 6GB):
+
+```bash
+minikube start --driver=docker --memory=6800 \
+  --mount-string="$HOME/.cache/huggingface/hub:/models"
+minikube image load chagok:latest
+kubectl create secret generic chagok-env --from-env-file=.env
+tar cf - store wiki | docker exec -i minikube tar xf - -C /data --no-same-owner
+
+kubectl apply -f k8s/job.yaml   # 자체 시험, 로그 끝에 OK가 나오면 정상
+kubectl logs -f job/chagok-test
+
+kubectl apply -f k8s/mcp.yaml   # 노트 검색 MCP 서버
+kubectl port-forward svc/chagok-mcp 8000:8000   # http://localhost:8000/mcp
+```
+
+자체 시험은 Job, 노트 검색 MCP 서버는 Deployment와 Service로 띄운다. 파드를 지우면 새 파드가 떠서 약 14초 뒤 다시 준비된다.
+
 ## 더 보기
 
 - [단계별 설명](docs/pipeline.md): 조각 · 적재 · 검색 · 생성 · 근거 루프 · 검색 루프 · 위키 · LangGraph · 메일 · 채점 AI · 운영 지표 · LangSmith · 실험
