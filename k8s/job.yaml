@@ -1,0 +1,16 @@
+apiVersion: batch/v1
+kind: Job                 # 1. 한 번 돌고 끝나는 작업의 종류
+metadata:
+  name: chagok-test       # 이 작업의 이름
+spec:
+  backoffLimit: 0         # 실패해도 다시 하지 않음 (원인을 바로 보려고)
+  template:               # 여기부터는 띄울 파드의 모양
+    spec:
+      restartPolicy: Never  # 2. 끝난 뒤 다시 켜지 않게: Always / OnFailure / Never 중 하나
+      containers:
+        - name: chagok
+          image: docker.io/library/chagok:latest      # 3. 아까 넣은 이미지 이름:태그
+          imagePullPolicy: Never   # 인터넷에서 찾지 말고 안에 있는 이미지를 써라
+          envFrom:                 # Secret의 키 9개를 모두 환경변수로
+            - secretRef:
+                name: chagok-env          # 4. 아까 만든 Secret 이름
