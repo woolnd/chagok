@@ -19,9 +19,9 @@ flowchart TB
     end
     subgraph B["② 주말 · 맥에서 (LangGraph)"]
         direction LR
-        PK["조각 고르기<br/>오래 안 낸 조각"] --> S["검색<br/>BM25 + 벡터 → 리랭크"]
+        PK["조각 고르기<br/>오래 안 낸 조각"] --> S["근거 모으기<br/>고른 조각 + 앞뒤 조각"]
         S --> J{"조각이<br/>충분한가"}
-        J -- 부족 --> S
+        J -- "부족하면 검색<br/>BM25 + 벡터 → 리랭크" --> S
         J -- 충분 --> G["문제 만들기<br/>Gemma 4 E4B (Ollama)"]
         G --> C{"AI 검사<br/>근거 · 형식"}
         C -- 탈락 --> G
