@@ -82,6 +82,7 @@ RRF: 두 순위를 등수로 합침 → 상위 10개 조각
 - 모델 비교 (#68): 당시엔 개념마다 출제 조각·묶음·위키를 저장해(`eval/inputs-v1.json`) 모든 후보에 같은 입력을 주고, Colab L4 vLLM(bf16)에 Qwen3.5-9B·Gemma 4 E4B·Kanana-2-3B를 띄워 비교했다. 저장 입력·vLLM 경로는 #80에서 지움, 서버 노트북 `colab/vllm_serve.ipynb`는 기록으로 남김 (결과는 보고서 exp-021~046)
 - 맥북 Ollama (#74): Gemma 4 E4B를 GGUF Q4_K_M으로
   - 모델 만들기는 `colab/gguf_quantize.ipynb` (Colab L4, llama.cpp: bf16 변환 → 노트 조각으로 imatrix → Q4_K_M, 15G → 5G)
+  - Colab L4 실행 결과: 14,341MiB → 5,069MiB, imatrix를 만들 때 PPL 10.11, 생성 속도 bf16 25.6 · Q4 63.9 토큰/초
   - 맥북: `Modelfile`에 `FROM ./gemma-4-e4b-q4_k_m.gguf`·`PARAMETER num_ctx 16384` → `ollama create gemma-4-e4b-q4`
   - Ollama 앱으로 띄우면 한 번에 하나씩(`-np 1`). 동시에 돌리려면 `launchctl setenv OLLAMA_NUM_PARALLEL 4` 뒤 앱을 다시 켬
 
