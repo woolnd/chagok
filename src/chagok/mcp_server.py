@@ -1,5 +1,6 @@
 """MCP 서버: Claude가 내 학습 노트를 검색하고 개념 페이지를 본다. 읽기만 한다."""
 
+import sys
 from functools import lru_cache
 from mcp.server import MCPServer
 from chagok.retrieve import make_find
@@ -47,4 +48,7 @@ def get_concept(name: str) -> str:
 
 
 if __name__ == "__main__":
-    mcp.run()
+    if "--http" in sys.argv:  # 쿠버네티스용: 계속 떠서 네트워크로 접속을 받음
+        mcp.run(transport="streamable-http", host="0.0.0.0", port=8000)
+    else:  # 기본: Claude Code가 직접 켜는 방식
+        mcp.run()

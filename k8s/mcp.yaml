@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment           # 파드를 계속 켜 두는 종류
+metadata:
+  name: chagok-mcp
+spec:
+  replicas: 1              # 파드 1개 유지 (하나가 5GB를 써서 더 못 늘림)
+  strategy:
+    type: Recreate         # 바꿀 때 옛 파드를 먼저 끔 (두 개가 같이 뜨면 메모리 부족)
+  selector:
+    matchLabels:
+      app: chagok-mcp      # 이 이름표가 붙은 파드를 관리
+  template:
+    metadata:
+      labels:
+        app: chagok-mcp    # 파드에 붙이는 이름표
+    spec:
+      containers:
+        - name: mcp
+          image: chagok:latest
+          imagePullPolicy: Never     # Minikube 안에 넣어 둔 이미지를 씀
+          command: ["uv", "run", "--no-sync", "python", "-m", "chagok.mcp_server", "--http"]
+          ports:
+            - containerPort: 8000
+          readinessProbe:            # 8000번이 열려야 준비된 걸로 봄 (컨테이너가 켜져도 서버는 몇 초 늦게 뜸)
+            tcpSocket: {port: 8000}
+            periodSeconds: 3
+          env:
+            - name: HF_HUB_OFFLINE   # 모델을 인터넷에서 찾지 않음
+              value: "1"
+          volumeMounts:              # 컨테이너 안 어디에 보일까
+            - {name: models, mountPath: /root/.cache/huggingface/hub, readOnly: true}
+            - {name: store, mountPath: /app/store, readOnly: true}
+            - {name: wiki, mountPath: /app/wiki, readOnly: true}
+      volumes:                       # 노드의 어느 폴더일까
+        - {name: models, hostPath: {path: /models}}
+        - {name: store, hostPath: {path: /data/store}}
+        - {name: wiki, hostPath: {path: /data/wiki}}
+---
+apiVersion: v1
+kind: Service              # 파드가 바뀌어도 그대로인 접속 주소
+metadata:
+  name: chagok-mcp
+spec:
+  selector:
+    app: chagok-mcp        # 이 이름표의 파드로 보냄
+  ports:
+    - port: 8000
+      targetPort: 8000
